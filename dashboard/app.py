@@ -1,6 +1,6 @@
 """Read-only dashboard: runs, stage graph, reliability metrics, audit trail.
 
-    uvicorn dashboard.app:app --port 8001
+    uvicorn dashboard.app:app --port 8011
 
 There is deliberately no write path (no approve or run buttons). Approvals stay in the CLI, where
 the approver's identity is explicit. That makes the dashboard safe to host publicly with data from
@@ -13,8 +13,9 @@ import html
 import json
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
+from dashboard import repo
 from orchestrator.audit import read_entries, verify
 from orchestrator.graph import Graph, Stage
 from orchestrator.metrics import aggregate, run_metrics
@@ -24,23 +25,104 @@ from orchestrator.state import StateStore
 app = FastAPI(title="Orchestrator dashboard", docs_url=None, redoc_url=None)
 
 STYLE = """
-body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:1100px;color:#222;padding:0 1rem}
-table{border-collapse:collapse;width:100%;margin:1rem 0;font-size:.9rem}
-td,th{border-bottom:1px solid #ddd;padding:.35rem .5rem;text-align:left;vertical-align:top}
-th{background:#f6f6f6} code,pre{font-size:.8rem} pre{background:#f6f6f6;padding:1rem;overflow:auto}
-.ok{color:#1b5e20}.bad{color:#b71c1c}.wait{color:#e65100}.muted{color:#777}
-.kpis{display:flex;gap:1rem;flex-wrap:wrap}.kpi{border:1px solid #ddd;padding:.6rem 1rem;
-border-radius:6px}.kpi b{display:block;font-size:1.3rem}
+:root{--ink:#1e2433;--muted:#6b7385;--line:#e3e7f0;--bg:#f4f6fb;--card:#fff;
+--brand:#4f46e5;--brand2:#0ea5e9;--ok:#16a34a;--bad:#dc2626;--wait:#d97706;--merged:#7c3aed}
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;color:var(--ink);
+background:var(--bg)}
+main{max-width:1150px;margin:0 auto;padding:1.5rem 1.2rem 3rem}
+a{color:var(--brand);text-decoration:none}a:hover{text-decoration:underline}
+.banner{background:linear-gradient(120deg,#312e81 0%,#4f46e5 45%,#0ea5e9 100%);color:#fff;
+box-shadow:0 4px 18px rgba(49,46,129,.25)}
+.banner .in{max-width:1150px;margin:0 auto;padding:1.3rem 1.2rem 0}
+.banner h1{margin:0;font-size:1.55rem;letter-spacing:.2px}
+.banner p{margin:.2rem 0 1rem;opacity:.85;font-size:.9rem}
+.nav{display:flex;gap:.3rem;flex-wrap:wrap}
+.nav a{color:#fff;opacity:.8;padding:.55rem 1rem;border-radius:8px 8px 0 0;font-weight:600;
+font-size:.92rem}
+.nav a:hover{opacity:1;background:rgba(255,255,255,.14);text-decoration:none}
+.nav a.on{opacity:1;background:var(--bg);color:var(--brand)}
+.nav .item{position:relative}
+.nav .sub{display:none;position:absolute;left:0;top:100%;z-index:10;min-width:230px;
+background:#fff;border-radius:0 8px 8px 8px;box-shadow:0 10px 24px rgba(30,36,51,.22);
+padding:.3rem;flex-direction:column}
+.nav .item:hover .sub,.nav .item:focus-within .sub{display:flex}
+.nav .sub a{color:var(--ink);opacity:1;border-radius:6px;padding:.45rem .7rem;font-weight:500}
+.nav .sub a:hover{background:#eef0fb;color:var(--brand)}
+.nav .sub a.on{background:#eef0fb;color:var(--brand);font-weight:700}
+.caret{font-size:.7em;margin-left:.3rem}
+.md{background:var(--card);border-radius:10px;padding:1rem 1.6rem;line-height:1.6;
+box-shadow:0 1px 3px rgba(30,36,51,.08);overflow:auto}
+.md table{box-shadow:none}.md pre.mermaid{border:0;text-align:center}
+.md h1{border-bottom:2px solid var(--line);padding-bottom:.3rem}
+.md blockquote{border-left:4px solid var(--brand2);margin:1rem 0;padding:.1rem 1rem;
+background:#f0f9ff;border-radius:0 8px 8px 0}
+a.card{display:block;color:inherit;text-decoration:none}
+h1,h2,h3{line-height:1.25}h2{margin-top:2rem}
+table{border-collapse:collapse;width:100%;margin:1rem 0;font-size:.9rem;background:var(--card);
+border-radius:10px;overflow:hidden;box-shadow:0 1px 3px rgba(30,36,51,.08)}
+td,th{border-bottom:1px solid var(--line);padding:.5rem .7rem;text-align:left;vertical-align:top}
+th{background:#eef0fb;color:#3730a3;font-size:.8rem;text-transform:uppercase;letter-spacing:.4px}
+tr:hover td{background:#f8f9ff}
+code,pre{font-size:.8rem}pre{background:#fff;border:1px solid var(--line);border-radius:10px;
+padding:1rem;overflow:auto}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.wait{color:var(--wait)}.muted{color:var(--muted)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:.8rem;
+margin:1rem 0}
+.kpi{background:var(--card);border-radius:10px;padding:.8rem 1rem;border-top:4px solid var(--brand);
+box-shadow:0 1px 3px rgba(30,36,51,.08)}
+.kpi b{display:block;font-size:1.6rem}.kpi span{font-size:.78rem}
+.kpi.k-ok{border-top-color:var(--ok)}.kpi.k-bad{border-top-color:var(--bad)}
+.kpi.k-wait{border-top-color:var(--wait)}.kpi.k-merged{border-top-color:var(--merged)}
+.kpi.k-info{border-top-color:var(--brand2)}
 """
 
+def _menu() -> list[tuple[str, str, str, list[tuple[str, str, str]]]]:
+    """The banner options: (key, label, path, sub-items). Sub-items drop down on hover/focus."""
+    arch = [(f"arch/{sl}", label, f"/architecture/{sl}") for sl, label, _ in repo.ARCH_PAGES]
+    docs = [("docs/", "All documents", "/docs")] + [
+        (f"docs/{d.slug}", d.title, f"/docs/{d.slug}") for d in repo.collect_docs()]
+    return [("runs", "Runs", "/", []),
+            ("repo", "Repository status", "/repo", []),
+            ("arch", "Architecture", arch[0][2], arch),
+            ("docs", "Documentation", "/docs", docs)]
 
-def _page(title: str, body: str) -> HTMLResponse:
+
+def _markdown(md: str) -> str:
+    """Rendered in the browser: marked and mermaid load from a CDN, as the diagrams already did."""
+    raw = md.replace("</script", "<\\/script")
+    return f"<article class='md'><script type='text/markdown'>{raw}</script></article>"
+
+
+def _page(title: str, body: str, active: str = "runs") -> HTMLResponse:
+    items = ""
+    for key, label, path, subs in _menu():
+        on = active == key or active.startswith(key + "/")
+        caret = "<span class='caret'>▾</span>" if subs else ""
+        sub_html = "".join(
+            f"<a href='{_p}'{' class=on' if active == k else ''}>{html.escape(lbl)}</a>"
+            for k, lbl, _p in subs)
+        sub_html = f"<div class='sub'>{sub_html}</div>" if subs else ""
+        items += (f"<div class='item'><a href='{path}'{' class=on' if on else ''}>"
+                  f"{label}{caret}</a>{sub_html}</div>")
+    script = (
+        "import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';"
+        "mermaid.initialize({startOnLoad:false,theme:'base',themeVariables:{primaryColor:"
+        "'#e0e7ff',primaryBorderColor:'#4f46e5',lineColor:'#6366f1'}});"
+        "const md=document.querySelectorAll('script[type=\"text/markdown\"]');"
+        "if(md.length){const {marked}=await import("
+        "'https://cdn.jsdelivr.net/npm/marked@12/lib/marked.esm.js');"
+        "md.forEach(s=>{const a=s.parentElement;a.innerHTML=marked.parse(s.textContent);"
+        "a.querySelectorAll('pre>code.language-mermaid').forEach(c=>{"
+        "const p=c.parentElement;p.className='mermaid';p.textContent=c.textContent;});});}"
+        "await mermaid.run({querySelector:'.mermaid'});")
     return HTMLResponse(
         f"<!doctype html><html><head><meta charset='utf-8'><title>{html.escape(title)}</title>"
-        f"<style>{STYLE}</style><script type='module'>import mermaid from "
-        "'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';"
-        "mermaid.initialize({startOnLoad:true});</script></head><body>"
-        f"<p><a href='/'>All runs</a></p>{body}</body></html>"
+        f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<style>{STYLE}</style><script type='module'>{script}</script></head><body>"
+        "<header class='banner'><div class='in'><h1>Agentic SDLC Orchestrator</h1>"
+        f"<p>Runs, reliability, merge readiness and architecture</p><nav class='nav'>{items}</nav>"
+        f"</div></header><main>{body}</main></body></html>"
     )
 
 
@@ -65,6 +147,45 @@ def index() -> HTMLResponse:
             + f"<table><tr><th>Run</th><th>Scenario</th><th>Status</th><th>Started</th></tr>"
               f"{rows}</table>")
     return _page("Runs", body)
+
+
+@app.get("/repo", response_class=HTMLResponse)
+def repo_status() -> HTMLResponse:
+    """What is ready to merge, branch status, documentation and architecture."""
+    return _page("Repository status", repo.render(), active="repo")
+
+
+@app.get("/architecture", response_class=HTMLResponse)
+def architecture_home() -> RedirectResponse:
+    return RedirectResponse(f"/architecture/{repo.ARCH_PAGES[0][0]}")
+
+
+@app.get("/architecture/{slug}", response_class=HTMLResponse)
+def architecture(slug: str) -> HTMLResponse:
+    page = repo.architecture_page(slug)
+    if page is None:
+        raise HTTPException(404, "unknown architecture page")
+    title, md = page
+    body = (f"<style>{repo.CSS}</style><div class='repo'><h1>{html.escape(title)}</h1>"
+            f"<p class='muted'>From <code>docs/ARCHITECTURE.md</code>. "
+            f"<a href='/docs/architecture'>Read the full document</a></p></div>{_markdown(md)}")
+    return _page(title, body, active=f"arch/{slug}")
+
+
+@app.get("/docs", response_class=HTMLResponse)
+def docs_index() -> HTMLResponse:
+    return _page("Documentation", repo.render_docs_index(), active="docs/")
+
+
+@app.get("/docs/{slug}", response_class=HTMLResponse)
+def doc_page(slug: str) -> HTMLResponse:
+    found = repo.doc_markdown(slug)
+    if found is None:
+        raise HTTPException(404, "unknown document")
+    doc, md = found
+    return _page(doc.title, f"<p class='muted'><code>{html.escape(doc.path)}</code> · updated "
+                 f"{html.escape(doc.updated or 'uncommitted')}</p>{_markdown(md)}",
+                 active=f"docs/{slug}")
 
 
 @app.get("/runs/{run_id}", response_class=HTMLResponse)

@@ -61,7 +61,7 @@ Inspect what happened:
 python -m orchestrator status <run-id>
 python -m orchestrator audit <run-id> --verify
 python -m orchestrator report
-python -m uvicorn dashboard.app:app --port 8001     # http://localhost:8001
+python -m uvicorn dashboard.app:app --port 8011     # http://localhost:8011
 ```
 
 Run the URL shortener itself:
