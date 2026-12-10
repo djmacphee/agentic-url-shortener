@@ -1,0 +1,76 @@
+"""Named entry and exit gates.
+
+Entry gates decide whether a stage may *start*. Exit gates decide whether its result may be
+*accepted*. A failing exit gate raises GateFailure, which the engine turns into a rollback plus a
+retry with feedback (or a rework of an upstream stage).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+from orchestrator.runners import compile_python
+
+if TYPE_CHECKING:
+    from orchestrator.engine import StageContext
+    from orchestrator.types import StageResult
+
+GateFn = Callable[["StageContext", "StageResult | None"], tuple[bool, str]]
+
+
+def requirements_clear(ctx: StageContext, _: StageResult | None) -> tuple[bool, str]:
+    """Design may not start while blocking ambiguities are unanswered."""
+    spec = ctx.upstream.get("requirements", {})
+    blocking = [a for a in spec.get("ambiguities", []) if a.get("blocking")]
+    if not blocking:
+        return True, "no blocking ambiguities"
+    answers = ctx.upstream.get("clarify", {}).get("answers", {})
+    missing = [a["id"] for a in blocking if a["id"] not in answers]
+    return (not missing), (f"unanswered: {missing}" if missing else "all ambiguities resolved")
+
+
+def has_changes(_: StageContext, result: StageResult | None) -> tuple[bool, str]:
+    n = len(result.changes) if result else 0
+    return n > 0, f"{n} file change(s)"
+
+
+def python_compiles(ctx: StageContext, result: StageResult | None) -> tuple[bool, str]:
+    if result is None:
+        return True, "nothing to compile"
+    files = {c.path: c.content for c in result.changes if c.action == "write"}
+    check = compile_python(files)
+    return check.passed, check.output or check.summary
+
+
+def tests_pass(_: StageContext, result: StageResult | None) -> tuple[bool, str]:
+    out = result.output if result else {}
+    detail = out.get("summary", "")
+    if not out.get("passed"):
+        detail += "\n" + out.get("output_tail", "")
+    return bool(out.get("passed")), detail
+
+
+def no_blocking_findings(_: StageContext, result: StageResult | None) -> tuple[bool, str]:
+    findings = (result.output if result else {}).get("findings", [])
+    blocking = [f for f in findings if f["severity"] == "block"]
+    return not blocking, f"{len(blocking)} blocking finding(s)"
+
+
+def acceptance_criteria_covered(ctx: StageContext, result: StageResult | None) -> tuple[bool, str]:
+    """Every acceptance criterion from requirements must be mapped to at least one test."""
+    spec = ctx.upstream.get("requirements", {})
+    criteria = {c["id"] for c in spec.get("acceptance_criteria", [])}
+    covered = set((result.output if result else {}).get("covers", []))
+    missing = sorted(criteria - covered)
+    return (not missing), (f"uncovered criteria: {missing}" if missing else "all criteria covered")
+
+
+GATES: dict[str, GateFn] = {
+    "requirements_clear": requirements_clear,
+    "has_changes": has_changes,
+    "python_compiles": python_compiles,
+    "tests_pass": tests_pass,
+    "no_blocking_findings": no_blocking_findings,
+    "acceptance_criteria_covered": acceptance_criteria_covered,
+}

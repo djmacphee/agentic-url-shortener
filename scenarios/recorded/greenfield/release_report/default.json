@@ -1,0 +1,19 @@
+{
+  "summary": "All acceptance criteria are covered by passing tests and the security scan is clean.",
+  "recommendation": "ship_with_caution",
+  "highlights": [
+    "Idempotent creation",
+    "Atomic click counting",
+    "Target URL validation"
+  ],
+  "risks": [
+    "Rate limiter is per-instance",
+    "No authentication on link creation (accepted for v1)"
+  ],
+  "rollback_plan": "Revert the merge commit; the service is new, so no data migration to reverse.",
+  "follow_ups": [
+    "Alembic migrations",
+    "Redis-backed rate limiting",
+    "API keys for creators"
+  ]
+}

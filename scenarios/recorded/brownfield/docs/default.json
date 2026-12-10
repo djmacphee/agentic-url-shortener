@@ -1,0 +1,12 @@
+{
+  "summary": "Document deactivation endpoint and the click-count fix",
+  "rationale": "Operators and API consumers need the new behaviour and status codes.",
+  "changes": [
+    {
+      "path": "docs/api/deactivation.md",
+      "action": "write",
+      "content": "# Link deactivation\n\n`DELETE /links/{code}` deactivates a link (soft delete).\n\n| Status | Meaning |\n|---|---|\n| 204 | Link deactivated (also returned if it was already inactive) |\n| 404 | Unknown code |\n\nAfter deactivation, `GET /{code}` returns **410 Gone**. Analytics remain available at\n`GET /links/{code}/stats`, and `GET /links/{code}` reports `\"active\": false`.\n\n## Fixed: total_clicks always 0\n`record_click` again increments `links.click_count` atomically (`UPDATE ... SET click_count =\nclick_count + 1`), so `total_clicks` matches the per-day breakdown. A regression test guards it.\n\n## Operational notes\n- Schema: `links.active BOOLEAN NOT NULL DEFAULT TRUE` (additive, online-safe).\n- There is no authentication yet: anyone who knows a code can deactivate it.\n"
+    }
+  ],
+  "decisions": []
+}

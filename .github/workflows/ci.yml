@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Lint
+        run: ruff check .
+      - name: Type-check
+        run: mypy orchestrator agents shortener
+      - name: Tests (unit, integration, end-to-end scenarios in replay mode)
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@localhost
+          pytest --cov=shortener --cov=orchestrator --cov=agents --cov-report=term-missing
+      - name: Fixtures are in sync with the reference implementation
+        run: |
+          python scripts/build_fixtures.py
+          git diff --exit-code scenarios/recorded

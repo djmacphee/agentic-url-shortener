@@ -1,0 +1,71 @@
+{
+  "summary": "Denylist with subdomain matching and a refused-attempts counter.",
+  "approach": "Settings.blocked_domains from BLOCKED_DOMAINS; validate_target_url raises BlockedDomainError for host == d or host.endswith('.' + d); routes count BlockedDomainError in app state; GET /ops/safety exposes the counter.",
+  "components": [
+    "shortener.config.Settings",
+    "shortener.services.url_validation",
+    "shortener.services.links",
+    "shortener.api.routes"
+  ],
+  "api_changes": [
+    "POST /links: 400 when target host (or parent domain) is denylisted",
+    "GET /ops/safety -> {blocked_domain_attempts}"
+  ],
+  "schema_changes": [],
+  "migration_notes": "",
+  "impacted_modules": [
+    "shortener.config",
+    "shortener.services.url_validation",
+    "shortener.services.links",
+    "shortener.api.routes"
+  ],
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Denylist setting + subdomain validation",
+      "owner_stage": "implement",
+      "depends_on": []
+    },
+    {
+      "id": "T2",
+      "title": "Refusal counter + /ops/safety",
+      "owner_stage": "implement",
+      "depends_on": [
+        "T1"
+      ]
+    },
+    {
+      "id": "T3",
+      "title": "Tests AC1-AC5",
+      "owner_stage": "tests",
+      "depends_on": []
+    },
+    {
+      "id": "T4",
+      "title": "Docs",
+      "owner_stage": "docs",
+      "depends_on": []
+    }
+  ],
+  "risks": [
+    {
+      "risk": "Denylist evasion via lookalike domains",
+      "likelihood": "medium",
+      "impact": "medium",
+      "mitigation": "Out of scope; feed from threat intel later"
+    },
+    {
+      "risk": "Config change affects every instance",
+      "likelihood": "low",
+      "impact": "medium",
+      "mitigation": "Change-control approval on config.py"
+    }
+  ],
+  "test_strategy": "API tests with Settings(blocked_domains=...); unit tests for matching.",
+  "alternatives_considered": [
+    "Live reachability/reputation check (rejected: SSRF, latency)"
+  ],
+  "decisions": [
+    "Suffix match on '.'-boundary so 'notevil.example' is not blocked by 'evil.example'"
+  ]
+}

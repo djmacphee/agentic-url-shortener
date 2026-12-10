@@ -1,0 +1,17 @@
+{
+  "summary": "Deactivation shipped behind no flag; counter bug fixed with a regression test.",
+  "recommendation": "ship_with_caution",
+  "highlights": [
+    "Bug root-caused to a dropped UPDATE, not the analytics query",
+    "First implementation failed AC1 in verify; reworked automatically"
+  ],
+  "risks": [
+    "Unauthenticated deactivation",
+    "Requires additive schema migration in hosted envs"
+  ],
+  "rollback_plan": "Revert the merge commit. The `active` column can stay (default TRUE) — no down-migration needed.",
+  "follow_ups": [
+    "Owner tokens for destructive operations",
+    "Backfill click_count from clicks table"
+  ]
+}

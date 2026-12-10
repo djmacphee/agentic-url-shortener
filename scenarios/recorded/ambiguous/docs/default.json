@@ -1,0 +1,12 @@
+{
+  "summary": "Document the domain denylist",
+  "rationale": "Operators configure it; API consumers see new 400s.",
+  "changes": [
+    {
+      "path": "docs/safety.md",
+      "action": "write",
+      "content": "# Link safety: domain denylist\n\nSet `BLOCKED_DOMAINS` (comma-separated) to refuse links to those domains **and their subdomains**:\n\n```\nBLOCKED_DOMAINS=evil.example,phish.example\n```\n\n- `POST /links` returns `400 {\"detail\": \"target domain is on the denylist\"}` for a match.\n- Matching is on a label boundary: `evil.example` blocks `a.evil.example`, not `notevil.example`.\n- `GET /ops/safety` returns `{\"blocked_domain_attempts\": N}` (per process; resets on restart).\n- No outbound requests are made during link creation (by design: SSRF and latency).\n- Scope: new links only. Existing links are not re-checked.\n"
+    }
+  ],
+  "decisions": []
+}

@@ -1,0 +1,21 @@
+id: ambiguous
+title: '"Make links safer"'
+kind: ambiguous
+baseline: reference
+requirement: |
+  Make links safer.
+human_inputs:
+  A1: "Protect visitors: refuse to shorten links to known-bad domains"
+  A2: "New links only; existing links are out of scope for now"
+events:
+  - after_stage: design
+    actor: "stakeholder:security-review (scripted)"
+    text: >-
+      The denylist must also match subdomains of a blocked domain (blocking evil.example also
+      blocks a.evil.example), and refused attempts must be counted so the security team can
+      monitor them.
+demonstrates:
+  - blocking ambiguities -> human clarification checkpoint before design
+  - requirement amended mid-run -> replan; unaffected stages reused (codebase_index)
+  - policy guardrail blocks an unsafe change (TLS verification disabled) before it lands
+  - change-control escalation (config file change) -> human approval

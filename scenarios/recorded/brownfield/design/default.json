@@ -1,0 +1,80 @@
+{
+  "summary": "Add `active` flag to Link; DELETE route; resolve() rejects inactive; restore counter update.",
+  "approach": "Root cause of the bug: record_click() no longer issues the atomic UPDATE on links.click_count. Restore it. Feature: soft-delete flag checked in resolve().",
+  "components": [
+    "shortener.models.Link",
+    "shortener.services.links",
+    "shortener.api.routes",
+    "shortener.schemas.LinkOut"
+  ],
+  "api_changes": [
+    "DELETE /links/{code} -> 204/404",
+    "GET /{code} -> 410 when deactivated",
+    "LinkOut gains `active: bool` (additive)"
+  ],
+  "schema_changes": [
+    "ALTER TABLE links ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE"
+  ],
+  "migration_notes": "Additive column with default; online-safe. Backfill not required.",
+  "impacted_modules": [
+    "shortener.models",
+    "shortener.services.links",
+    "shortener.api.routes",
+    "shortener.schemas"
+  ],
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Restore atomic click_count increment",
+      "owner_stage": "implement",
+      "depends_on": []
+    },
+    {
+      "id": "T2",
+      "title": "active column + deactivate() + resolve check",
+      "owner_stage": "implement",
+      "depends_on": []
+    },
+    {
+      "id": "T3",
+      "title": "DELETE route + LinkOut.active",
+      "owner_stage": "implement",
+      "depends_on": [
+        "T2"
+      ]
+    },
+    {
+      "id": "T4",
+      "title": "Regression test for total_clicks; tests for AC1-AC5",
+      "owner_stage": "tests",
+      "depends_on": []
+    },
+    {
+      "id": "T5",
+      "title": "API docs for deactivation",
+      "owner_stage": "docs",
+      "depends_on": []
+    }
+  ],
+  "risks": [
+    {
+      "risk": "Anyone can deactivate any link (no auth)",
+      "likelihood": "medium",
+      "impact": "high",
+      "mitigation": "Accepted for prototype; owner tokens are a follow-up"
+    },
+    {
+      "risk": "Schema migration on large links table",
+      "likelihood": "low",
+      "impact": "medium",
+      "mitigation": "Additive nullable-safe column with default"
+    }
+  ],
+  "test_strategy": "API tests per AC; strengthen the stats test that let the bug ship.",
+  "alternatives_considered": [
+    "Hard delete (rejected: loses analytics)"
+  ],
+  "decisions": [
+    "Bug root cause is a dropped UPDATE in record_click, not the analytics query"
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "summary": "Denylist tests AC1-AC5",
+  "rationale": "Dedicated fixture with a denylist; label-boundary edge case included.",
+  "changes": [
+    {
+      "path": "tests/shortener/test_safety.py",
+      "action": "write",
+      "content": "\"\"\"Tests for the domain denylist (AC1-AC5).\"\"\"\n\nfrom __future__ import annotations\n\nimport pytest\nfrom fastapi.testclient import TestClient\n\nfrom shortener.app import create_app\nfrom shortener.config import Settings\nfrom shortener.services.url_validation import BlockedDomainError, is_blocked_domain\n\n\n@pytest.fixture\ndef guarded() -> TestClient:\n    settings = Settings(database_url=\"sqlite://\", rate_limit_per_minute=1000,\n                        blocked_domains=frozenset({\"evil.example\"}))\n    with TestClient(create_app(settings), follow_redirects=False) as c:\n        yield c\n\n\ndef test_blocked_domain_rejected(guarded: TestClient) -> None:  # AC1\n    r = guarded.post(\"/links\", json={\"url\": \"https://evil.example/login\"})\n    assert r.status_code == 400\n    assert \"denylist\" in r.json()[\"detail\"]\n\n\ndef test_other_domains_allowed(guarded: TestClient) -> None:  # AC2\n    assert guarded.post(\"/links\", json={\"url\": \"https://good.example/\"}).status_code == 201\n    # suffix match is on a label boundary only\n    assert guarded.post(\"/links\", json={\"url\": \"https://notevil.example/\"}).status_code == 201\n\n\ndef test_empty_denylist_is_unchanged(client: TestClient) -> None:  # AC3\n    assert client.post(\"/links\", json={\"url\": \"https://evil.example/\"}).status_code == 201\n\n\ndef test_subdomains_blocked(guarded: TestClient) -> None:  # AC4\n    assert guarded.post(\"/links\", json={\"url\": \"https://a.b.evil.example/x\"}).status_code == 400\n    assert is_blocked_domain(\"EVIL.example.\", frozenset({\"evil.example\"}))\n    assert BlockedDomainError.__mro__[1].__name__ == \"UnsafeURLError\"\n\n\ndef test_refusals_are_counted(guarded: TestClient) -> None:  # AC5\n    assert guarded.get(\"/ops/safety\").json() == {\"blocked_domain_attempts\": 0}\n    guarded.post(\"/links\", json={\"url\": \"https://evil.example/\"})\n    guarded.post(\"/links\", json={\"url\": \"https://x.evil.example/\"})\n    guarded.post(\"/links\", json={\"url\": \"javascript:alert(1)\"})  # unsafe, but not a denylist hit\n    assert guarded.get(\"/ops/safety\").json() == {\"blocked_domain_attempts\": 2}\n"
+    }
+  ],
+  "decisions": [],
+  "covers": [
+    "AC1",
+    "AC2",
+    "AC3",
+    "AC4",
+    "AC5"
+  ]
+}
