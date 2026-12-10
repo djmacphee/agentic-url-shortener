@@ -1,0 +1,19 @@
+id: greenfield
+title: Build a URL shortener from scratch
+kind: greenfield
+baseline: empty
+requirement: |
+  We need a URL shortener service. Users submit a long URL and get a short link; visiting the
+  short link redirects to the original. Owners want click analytics (totals, per-day counts and
+  top referrers). It must be reliable for production: safe client retries, protection against
+  abuse, and health endpoints for the platform team.
+demonstrates:
+  - full graph from an empty repository
+  - parallel fan-out (requirements || codebase_index, then implement || tests || docs) and join
+  - conditional human gate (schema approval) triggered by design output
+  - transient provider fault on design -> bounded retry with backoff
+  - docs agent exhausts retries -> deterministic fallback handler
+  - release approval, then merge to base
+faults:
+  - {stage: design, invocations: [1], kind: transient, message: "simulated 529 overloaded"}
+  - {stage: docs, invocations: [1, 2, 3], kind: transient, message: "simulated timeout"}

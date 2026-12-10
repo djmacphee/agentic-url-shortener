@@ -1,0 +1,18 @@
+{
+  "summary": "Denylist with subdomain matching and monitoring counter; clarified and amended scope.",
+  "recommendation": "ship",
+  "highlights": [
+    "Ambiguity resolved by humans before design",
+    "Mid-run security amendment re-planned automatically",
+    "Unsafe reachability probe blocked by policy before it landed"
+  ],
+  "risks": [
+    "Counter is per-process",
+    "Denylist is static until redeploy/env change"
+  ],
+  "rollback_plan": "Revert the merge; with BLOCKED_DOMAINS unset behaviour is identical to before.",
+  "follow_ups": [
+    "Export counter to metrics backend",
+    "Threat-intel fed denylist"
+  ]
+}

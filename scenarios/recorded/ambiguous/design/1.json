@@ -1,0 +1,60 @@
+{
+  "summary": "Configurable domain denylist checked at link creation.",
+  "approach": "Settings.blocked_domains from BLOCKED_DOMAINS env; validate_target_url rejects exact matches.",
+  "components": [
+    "shortener.config.Settings",
+    "shortener.services.url_validation",
+    "shortener.services.links",
+    "shortener.api.routes"
+  ],
+  "api_changes": [
+    "POST /links: 400 when target host is denylisted"
+  ],
+  "schema_changes": [],
+  "migration_notes": "",
+  "impacted_modules": [
+    "shortener.config",
+    "shortener.services.url_validation",
+    "shortener.services.links",
+    "shortener.api.routes"
+  ],
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Denylist setting + validation",
+      "owner_stage": "implement",
+      "depends_on": []
+    },
+    {
+      "id": "T2",
+      "title": "Tests AC1-AC3",
+      "owner_stage": "tests",
+      "depends_on": []
+    },
+    {
+      "id": "T3",
+      "title": "Docs",
+      "owner_stage": "docs",
+      "depends_on": []
+    }
+  ],
+  "risks": [
+    {
+      "risk": "Denylist evasion via lookalike domains",
+      "likelihood": "medium",
+      "impact": "medium",
+      "mitigation": "Out of scope; feed from threat intel later"
+    },
+    {
+      "risk": "Config change affects every instance",
+      "likelihood": "low",
+      "impact": "medium",
+      "mitigation": "Change-control approval on config.py"
+    }
+  ],
+  "test_strategy": "API tests with Settings(blocked_domains=...).",
+  "alternatives_considered": [
+    "Live reachability/reputation check (rejected: SSRF, latency)"
+  ],
+  "decisions": []
+}

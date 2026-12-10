@@ -1,0 +1,118 @@
+"""Integration tests for the HTTP API (in-memory SQLite, real app wiring)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+from fastapi.testclient import TestClient
+
+from shortener.app import create_app
+from shortener.config import Settings
+
+
+def _create(client: TestClient, **body):
+    return client.post("/links", json={"url": "https://example.com/page", **body})
+
+
+def test_create_and_redirect(client: TestClient) -> None:
+    r = _create(client)
+    assert r.status_code == 201
+    data = r.json()
+    assert data["short_url"] == f"http://sho.rt/{data['code']}"
+    assert len(data["code"]) == 7
+
+    redirect = client.get(f"/{data['code']}")
+    assert redirect.status_code == 302
+    assert redirect.headers["location"] == "https://example.com/page"
+    assert redirect.headers["cache-control"] == "no-store"
+
+
+def test_unknown_code_is_404(client: TestClient) -> None:
+    assert client.get("/nope123").status_code == 404
+    assert client.get("/links/nope123/stats").status_code == 404
+
+
+def test_custom_alias_and_conflict(client: TestClient) -> None:
+    assert _create(client, custom_alias="my-link").json()["code"] == "my-link"
+    assert _create(client, custom_alias="my-link").status_code == 409
+
+
+def test_reserved_alias_rejected(client: TestClient) -> None:
+    assert _create(client, custom_alias="healthz").status_code == 409
+
+
+def test_invalid_alias_pattern_rejected(client: TestClient) -> None:
+    assert _create(client, custom_alias="a b").status_code == 422
+
+
+def test_unsafe_targets_rejected(client: TestClient) -> None:
+    for bad in ["javascript:alert(1)", "http://127.0.0.1/admin", "http://10.0.0.5",
+                "ftp://example.com", "http://user:pw@example.com", "http://localhost:8000"]:
+        r = client.post("/links", json={"url": bad})
+        assert r.status_code == 400, bad
+
+
+def test_expired_link_returns_410(client: TestClient) -> None:
+    past = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    assert _create(client, expires_at=past).status_code == 400  # must be in the future
+
+    soon = (datetime.now(UTC) + timedelta(milliseconds=300)).isoformat()
+    code = _create(client, expires_at=soon).json()["code"]
+    assert client.get(f"/{code}").status_code == 302
+    import time
+
+    time.sleep(0.4)
+    assert client.get(f"/{code}").status_code == 410
+
+
+def test_idempotency_key_replays_same_link(client: TestClient) -> None:
+    h = {"Idempotency-Key": "abc-123"}
+    first = client.post("/links", json={"url": "https://example.com"}, headers=h)
+    second = client.post("/links", json={"url": "https://example.com"}, headers=h)
+    assert first.status_code == 201
+    assert second.status_code == 200
+    assert first.json()["code"] == second.json()["code"]
+
+    conflict = client.post("/links", json={"url": "https://other.com"}, headers=h)
+    assert conflict.status_code == 422
+
+
+def test_stats_count_clicks_and_referrers(client: TestClient) -> None:
+    code = _create(client).json()["code"]
+    client.get(f"/{code}", headers={"Referer": "https://news.site"})
+    client.get(f"/{code}", headers={"Referer": "https://news.site"})
+    client.get(f"/{code}")
+
+    stats = client.get(f"/links/{code}/stats").json()
+    assert stats["total_clicks"] == 3
+    assert sum(d["clicks"] for d in stats["clicks_by_day"]) == 3
+    assert stats["top_referrers"][0] == {"referrer": "https://news.site", "clicks": 2}
+    assert {"referrer": "(direct)", "clicks": 1} in stats["top_referrers"]
+
+
+def test_stats_endpoint_does_not_count_as_click(client: TestClient) -> None:
+    code = _create(client).json()["code"]
+    client.get(f"/links/{code}")
+    client.get(f"/links/{code}/stats")
+    assert client.get(f"/links/{code}/stats").json()["total_clicks"] == 0
+
+
+def test_rate_limit_returns_429_with_retry_after() -> None:
+    settings = Settings(database_url="sqlite://", rate_limit_per_minute=2)
+    with TestClient(create_app(settings)) as c:
+        assert _create(c).status_code == 201
+        assert _create(c).status_code == 201
+        r = _create(c)
+        assert r.status_code == 429
+        assert int(r.headers["retry-after"]) >= 1
+
+
+def test_health_and_readiness(client: TestClient) -> None:
+    assert client.get("/healthz").json() == {"status": "ok"}
+    assert client.get("/readyz").json() == {"status": "ready"}
+
+
+def test_openapi_contract_lists_core_paths(client: TestClient) -> None:
+    paths = client.get("/openapi.json").json()["paths"]
+    for p in ["/links", "/links/{code}", "/links/{code}/stats", "/{code}", "/healthz", "/readyz"]:
+        assert p in paths

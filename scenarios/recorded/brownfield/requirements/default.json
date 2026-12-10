@@ -1,0 +1,60 @@
+{
+  "summary": "Add owner-initiated link deactivation; fix total_clicks always reporting 0.",
+  "problem_statement": "Owners cannot retire links. Separately, stats.total_clicks is 0 while clicks_by_day shows traffic: the counter is not incremented.",
+  "functional": [
+    "DELETE /links/{code} deactivates a link (soft delete)",
+    "Redirects to a deactivated link return 410 Gone",
+    "Stats remain available for deactivated links",
+    "total_clicks equals the number of recorded clicks"
+  ],
+  "non_functional": [
+    "No data loss: deactivation is reversible at the DB level",
+    "Backward compatible API: existing fields unchanged"
+  ],
+  "acceptance_criteria": [
+    {
+      "id": "AC1",
+      "criterion": "Given an active link, when DELETE /links/{code}, then 204 and GET /{code} returns 410"
+    },
+    {
+      "id": "AC2",
+      "criterion": "Given a deactivated link, when GET /links/{code}/stats, then 200 with its history"
+    },
+    {
+      "id": "AC3",
+      "criterion": "Given N redirects, when GET stats, then total_clicks == N == sum(clicks_by_day)"
+    },
+    {
+      "id": "AC4",
+      "criterion": "Given an unknown code, when DELETE, then 404"
+    },
+    {
+      "id": "AC5",
+      "criterion": "Given an already deactivated link, when DELETE again, then 204 (idempotent)"
+    }
+  ],
+  "ambiguities": [
+    {
+      "id": "A1",
+      "question": "Who may deactivate a link? There is no auth today.",
+      "options": [
+        "Anyone (as today for creation)",
+        "Owner token"
+      ],
+      "default_assumption": "Anyone, matching current creation model; flagged as a risk",
+      "blocking": false
+    }
+  ],
+  "assumptions": [
+    "Soft delete via an `active` flag rather than row deletion"
+  ],
+  "out_of_scope": [
+    "Reactivation endpoint",
+    "Authentication"
+  ],
+  "risk_level": "medium",
+  "decisions": [
+    "Soft delete so analytics survive deactivation",
+    "410 Gone (not 404) so clients can tell retired from unknown"
+  ]
+}

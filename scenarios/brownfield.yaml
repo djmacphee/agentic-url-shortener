@@ -1,0 +1,15 @@
+id: brownfield
+title: Add link deactivation and fix a click-counting bug in an existing service
+kind: brownfield
+baseline: reference+click_counter_bug
+requirement: |
+  Feature: link owners need to deactivate a link (for example a campaign that ended, or a link
+  posted by mistake). A deactivated link must stop redirecting, but its analytics must stay
+  available.
+  Bug report (support ticket): "Stats for my link say total_clicks: 0, but the daily breakdown in
+  the same response shows clicks every day." Fix it and make sure it cannot regress.
+demonstrates:
+  - codebase reasoning (static index, impacted modules, blast radius from the import graph)
+  - schema change, so a human schema-approval gate is required
+  - verify fails -> rollback -> non-linear rework of implement with test output as feedback
+  - regression test for a seeded production bug

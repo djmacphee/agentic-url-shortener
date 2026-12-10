@@ -1,0 +1,78 @@
+{
+  "summary": "Domain denylist incl. subdomains, with a counter of refused attempts.",
+  "problem_statement": "Visitors must be protected from known-bad destinations. Security review amended: match subdomains and count refusals for monitoring.",
+  "functional": [
+    "Refuse URLs whose host is, or is a subdomain of, a denylisted domain",
+    "Count refused attempts; expose via GET /ops/safety"
+  ],
+  "non_functional": [
+    "No outbound network calls during link creation (latency, SSRF)"
+  ],
+  "acceptance_criteria": [
+    {
+      "id": "AC1",
+      "criterion": "Given BLOCKED_DOMAINS contains d, when POST /links with host d, then 400"
+    },
+    {
+      "id": "AC2",
+      "criterion": "Given a domain not on the denylist, when POST /links, then 201"
+    },
+    {
+      "id": "AC3",
+      "criterion": "Given an empty denylist, when POST /links, then behaviour is unchanged"
+    },
+    {
+      "id": "AC4",
+      "criterion": "Given d is blocked, when POST /links with host sub.d, then 400"
+    },
+    {
+      "id": "AC5",
+      "criterion": "Given refused attempts, when GET /ops/safety, then blocked_domain_attempts counts them"
+    }
+  ],
+  "ambiguities": [
+    {
+      "id": "A1",
+      "question": "Safer for whom: visitors who click links, or the service and its owners?",
+      "options": [
+        "Protect visitors: refuse to shorten links to known-bad domains",
+        "Protect the service: stricter rate limits / abuse controls",
+        "Both"
+      ],
+      "default_assumption": "Protect visitors",
+      "blocking": true
+    },
+    {
+      "id": "A2",
+      "question": "Should existing links be re-checked against new rules?",
+      "options": [
+        "New links only; existing links are out of scope for now",
+        "Re-check all existing links"
+      ],
+      "default_assumption": "New links only",
+      "blocking": true
+    },
+    {
+      "id": "A3",
+      "question": "Should the denylist be configurable without a deploy?",
+      "options": [
+        "Environment variable",
+        "Admin API"
+      ],
+      "default_assumption": "Environment variable (BLOCKED_DOMAINS)",
+      "blocking": false
+    }
+  ],
+  "assumptions": [
+    "Existing URL validation (schemes, private IPs) remains",
+    "Counter is per-process (prototype); export to metrics backend later"
+  ],
+  "out_of_scope": [
+    "Malware scanning of destination content",
+    "Re-checking existing links"
+  ],
+  "risk_level": "medium",
+  "decisions": [
+    "Amendment adds AC4/AC5; AC1-AC3 unchanged"
+  ]
+}

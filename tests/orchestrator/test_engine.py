@@ -1,0 +1,242 @@
+"""Engine behaviour on small synthetic graphs with scripted handlers (fast, no AI model)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import defaultdict
+from pathlib import Path
+
+import pytest
+
+from orchestrator.approvals import DeferredGateway, ScriptedGateway
+from orchestrator.audit import read_entries, verify
+from orchestrator.engine import Engine, EngineConfig, StageContext
+from orchestrator.graph import Graph, RetryPolicy, Stage
+from orchestrator.policy import PolicyEngine
+from orchestrator.state import StateStore
+from orchestrator.types import (
+    FileChange,
+    PermanentError,
+    RunStatus,
+    StageResult,
+    StageStatus,
+    TransientError,
+)
+
+
+class Script:
+    """Handlers whose behaviour per invocation is scripted: "ok", "transient", "permanent",
+    or a callable(ctx) -> StageResult."""
+
+    def __init__(self, plan: dict[str, list]) -> None:
+        self.plan = plan
+        self.calls: dict[str, list[StageContext]] = defaultdict(list)
+
+    def handler(self, name: str):
+        def run(ctx: StageContext) -> StageResult:
+            self.calls[name].append(ctx)
+            steps = self.plan.get(name, ["ok"])
+            step = steps[min(len(self.calls[name]), len(steps)) - 1]
+            if step == "transient":
+                raise TransientError("boom")
+            if step == "permanent":
+                raise PermanentError("nope")
+            if callable(step):
+                return step(ctx)
+            return StageResult(output={"summary": f"{name} ok", "n": len(self.calls[name])})
+        return run
+
+
+def make_engine(tmp_path: Path, stages: list[Stage], script: Script, gateway=None,
+                **cfg) -> tuple[Engine, StateStore]:
+    graph = Graph(stages)
+    names = {s.handler for s in stages if s.kind != "human"} | {s.fallback for s in stages
+                                                                 if s.fallback}
+    state = StateStore(tmp_path / "orchestrator.db")
+    engine = Engine(graph, {n: script.handler(n) for n in names}, {}, state,
+                    gateway or ScriptedGateway(), PolicyEngine(),
+                    EngineConfig(runs_root=tmp_path, backoff_scale=0, **cfg))
+    engine.create_run("r1", "test", "do the thing", baseline={"README.md": "x\n"})
+    return engine, state
+
+
+def run(engine: Engine) -> RunStatus:
+    return asyncio.run(engine.run("r1"))
+
+
+def events(tmp_path: Path) -> list[str]:
+    return [e["event"] for e in read_entries(tmp_path / "r1" / "audit.jsonl")]
+
+
+def test_parallel_fanout_and_join(tmp_path: Path) -> None:
+    script = Script({})
+    engine, state = make_engine(tmp_path, [
+        Stage("a", "a"), Stage("b", "b"), Stage("c", "c", deps=("a", "b"))], script)
+    assert run(engine) == RunStatus.SUCCEEDED
+    ev = events(tmp_path)
+    assert ev.index("parallel_fanout") < ev.index("parallel_join")
+    assert verify(tmp_path / "r1" / "audit.jsonl").ok
+
+
+def test_transient_errors_retry_then_succeed(tmp_path: Path) -> None:
+    script = Script({"a": ["transient", "transient", "ok"]})
+    engine, state = make_engine(tmp_path, [Stage("a", "a", retry=RetryPolicy(max_attempts=3))],
+                                script)
+    assert run(engine) == RunStatus.SUCCEEDED
+    assert state.stage("r1", "a").attempts == 3
+
+
+def test_exhausted_retries_use_fallback(tmp_path: Path) -> None:
+    script = Script({"a": ["transient"] * 5})
+    engine, state = make_engine(
+        tmp_path, [Stage("a", "a", fallback="a_fallback", retry=RetryPolicy(max_attempts=2))],
+        script)
+    assert run(engine) == RunStatus.SUCCEEDED
+    assert len(script.calls["a"]) == 2 and len(script.calls["a_fallback"]) == 1
+    assert "fallback_used" in events(tmp_path)
+
+
+def test_permanent_error_without_fallback_fails_run(tmp_path: Path) -> None:
+    script = Script({"a": ["permanent"]})
+    engine, state = make_engine(tmp_path, [Stage("a", "a"), Stage("b", "b", deps=("a",))],
+                                script)
+    assert run(engine) == RunStatus.FAILED
+    assert len(script.calls["a"]) == 1  # permanent errors are not retried
+    assert state.stage("r1", "b").status == StageStatus.PENDING  # never started
+
+
+def test_exit_gate_failure_rolls_back_and_feeds_back(tmp_path: Path) -> None:
+    bad = lambda ctx: StageResult(output={}, changes=[  # noqa: E731
+        FileChange(path="src/a.py", content="def broken(:\n")])
+    good = lambda ctx: StageResult(output={"saw_feedback": ctx.feedback is not None},  # noqa: E731
+                                   changes=[FileChange(path="src/a.py", content="x = 1\n")])
+    script = Script({"impl": [bad, good]})
+    engine, state = make_engine(tmp_path, [
+        Stage("impl", "impl", mutates_workspace=True, allowed_paths=("src/",),
+              exit_gates=("python_compiles",))], script)
+    assert run(engine) == RunStatus.SUCCEEDED
+    assert state.stage("r1", "impl").output["saw_feedback"] is True
+    assert "rollback" in events(tmp_path)
+    assert (engine.ws.root / "src" / "a.py").read_text() == "x = 1\n"
+
+
+def test_policy_block_prevents_write(tmp_path: Path) -> None:
+    leak = lambda ctx: StageResult(output={}, changes=[  # noqa: E731
+        FileChange(path="src/a.py", content='password = "hunter2hunter2"\n')])
+    script = Script({"impl": [leak]})
+    engine, state = make_engine(tmp_path, [
+        Stage("impl", "impl", mutates_workspace=True, retry=RetryPolicy(max_attempts=2))], script)
+    assert run(engine) == RunStatus.FAILED
+    assert not (engine.ws.root / "src" / "a.py").exists()
+    assert events(tmp_path).count("policy_blocked") == 2
+
+
+def test_rework_loop_sends_feedback_upstream(tmp_path: Path) -> None:
+    verdicts = iter([False, True])
+    check = lambda ctx: StageResult(output={"passed": next(verdicts), "summary": "1 failed"})  # noqa: E731
+    impl = lambda ctx: StageResult(  # noqa: E731
+        output={"feedback": ctx.feedback},
+        changes=[FileChange(path="src/a.py", content=f"v = {len(ctx.feedback or '')}\n")])
+    script = Script({"impl": [impl], "check": [check]})
+    engine, state = make_engine(tmp_path, [
+        Stage("impl", "impl", mutates_workspace=True),
+        Stage("check", "check", deps=("impl",), exit_gates=("tests_pass",),
+              retry=RetryPolicy(max_attempts=1), rework_target="impl", max_rework=1),
+    ], script)
+    assert run(engine) == RunStatus.SUCCEEDED
+    assert len(script.calls["impl"]) == 2
+    assert "1 failed" in state.stage("r1", "impl").output["feedback"]
+    assert {"rework_requested", "rollback"} <= set(events(tmp_path))
+
+
+def test_rework_budget_exhaustion_fails(tmp_path: Path) -> None:
+    check = lambda ctx: StageResult(output={"passed": False, "summary": "still failing"})  # noqa: E731
+    script = Script({"check": [check]})
+    engine, state = make_engine(tmp_path, [
+        Stage("impl", "impl"),
+        Stage("check", "check", deps=("impl",), exit_gates=("tests_pass",),
+              retry=RetryPolicy(max_attempts=1), rework_target="impl", max_rework=2),
+    ], script)
+    assert run(engine) == RunStatus.FAILED
+    assert len(script.calls["impl"]) == 3
+    assert "rework_exhausted" in events(tmp_path)
+
+
+def test_deferred_approval_pauses_then_resumes_with_recorded_decision(tmp_path: Path) -> None:
+    script = Script({})
+    stages = [Stage("a", "a"), Stage("gate", "approval", deps=("a",), kind="human"),
+              Stage("b", "b", deps=("gate",))]
+    engine, state = make_engine(tmp_path, stages, script, gateway=DeferredGateway())
+    assert run(engine) == RunStatus.PAUSED
+    rec = state.stage("r1", "gate")
+    assert rec.status == StageStatus.AWAITING_APPROVAL
+    state.record_decision("r1", "gate", rec.input_hash, "approval", {"approved": True},
+                          "human:alice", "lgtm")
+    assert run(engine) == RunStatus.SUCCEEDED
+    granted = [e for e in read_entries(tmp_path / "r1" / "audit.jsonl")
+               if e["event"] == "approval_granted"]
+    assert granted[0]["actor"] == "human:alice"
+
+
+def test_rejection_fails_run_and_blocks_downstream(tmp_path: Path) -> None:
+    script = Script({})
+    stages = [Stage("gate", "approval", kind="human"), Stage("b", "b", deps=("gate",))]
+    engine, state = make_engine(tmp_path, stages, script,
+                                gateway=ScriptedGateway(reject_stages=frozenset({"gate"})))
+    assert run(engine) == RunStatus.FAILED
+    assert "b" not in script.calls
+
+
+def test_safe_stop_and_resume(tmp_path: Path) -> None:
+    def stop_after(ctx: StageContext) -> StageResult:
+        (ctx.run_dir / "STOP").write_text("operator")
+        return StageResult(output={"summary": "a"})
+
+    script = Script({"a": [stop_after]})
+    engine, state = make_engine(tmp_path, [Stage("a", "a"), Stage("b", "b", deps=("a",))],
+                                script)
+    assert run(engine) == RunStatus.STOPPED
+    assert state.stage("r1", "b").status == StageStatus.PENDING
+    engine.kill.clear()
+    assert run(engine) == RunStatus.SUCCEEDED
+    assert len(script.calls["a"]) == 1  # completed work is not redone on resume
+
+
+def test_failure_budget_trips_circuit_breaker(tmp_path: Path) -> None:
+    script = Script({"a": ["transient"] * 10})
+    engine, state = make_engine(tmp_path, [Stage("a", "a", retry=RetryPolicy(max_attempts=10))],
+                                script, max_failures=3)
+    assert run(engine) == RunStatus.STOPPED
+    assert len(script.calls["a"]) == 3
+
+
+def test_amendment_replans_only_affected_stages(tmp_path: Path) -> None:
+    script = Script({})
+    stages = [Stage("req", "req", reads_requirement=True), Stage("index", "index"),
+              Stage("design", "design", deps=("req", "index"))]
+    engine, state = make_engine(tmp_path, stages, script)
+    assert run(engine) == RunStatus.SUCCEEDED
+    state.add_event("r1", "amend_requirement", {"text": "also X"}, "human:bob")
+    assert run(engine) == RunStatus.SUCCEEDED
+    assert len(script.calls["req"]) == 2
+    assert len(script.calls["index"]) == 1  # unaffected stage reused
+    assert len(script.calls["design"]) == 2  # downstream of a changed output re-ran
+    assert "AMENDMENT (human:bob): also X" in state.get_run("r1").requirement
+
+
+def test_condition_false_skips_stage(tmp_path: Path) -> None:
+    script = Script({})
+    graph = [Stage("a", "a"), Stage("opt", "opt", deps=("a",), condition="never"),
+             Stage("b", "b", deps=("opt",))]
+    engine, state = make_engine(tmp_path, graph, script)
+    engine.conditions["never"] = lambda ctx: (False, "not needed")
+    assert run(engine) == RunStatus.SUCCEEDED
+    assert state.stage("r1", "opt").status == StageStatus.SKIPPED
+    assert "opt" not in script.calls
+
+
+@pytest.mark.parametrize("missing", ["nope"])
+def test_engine_refuses_unregistered_handlers(tmp_path: Path, missing: str) -> None:
+    with pytest.raises(ValueError, match="no handler"):
+        Engine(Graph([Stage("a", missing)]), {}, {}, StateStore(tmp_path / "s.db"),
+               ScriptedGateway(), PolicyEngine(), EngineConfig(runs_root=tmp_path))

@@ -1,0 +1,104 @@
+{
+  "summary": "FastAPI service with layered routes -> services -> SQLAlchemy models.",
+  "approach": "App factory with injected Settings; services hold business rules; routes map domain errors to HTTP. Clicks stored as raw events plus an atomic counter.",
+  "components": [
+    "shortener.app (factory)",
+    "shortener.api.routes",
+    "shortener.services.links",
+    "shortener.services.analytics",
+    "shortener.services.codes",
+    "shortener.services.url_validation",
+    "shortener.middleware.rate_limit",
+    "shortener.models",
+    "shortener.schemas",
+    "shortener.config",
+    "shortener.db"
+  ],
+  "api_changes": [
+    "POST /links",
+    "GET /{code}",
+    "GET /links/{code}",
+    "GET /links/{code}/stats",
+    "GET /healthz",
+    "GET /readyz"
+  ],
+  "schema_changes": [
+    "CREATE TABLE links (code unique, target_url, created_at, expires_at, click_count)",
+    "CREATE TABLE clicks (link_id FK, ts, referrer, user_agent) + index (link_id, ts)",
+    "CREATE TABLE idempotency_keys (key PK, request_hash, link_code)"
+  ],
+  "migration_notes": "Greenfield: tables created at startup. Alembic before first production deploy.",
+  "impacted_modules": [],
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Models, DB, config",
+      "owner_stage": "implement",
+      "depends_on": []
+    },
+    {
+      "id": "T2",
+      "title": "Code generation + URL validation",
+      "owner_stage": "implement",
+      "depends_on": []
+    },
+    {
+      "id": "T3",
+      "title": "Link service with idempotency",
+      "owner_stage": "implement",
+      "depends_on": [
+        "T1",
+        "T2"
+      ]
+    },
+    {
+      "id": "T4",
+      "title": "Routes, rate limiter, health",
+      "owner_stage": "implement",
+      "depends_on": [
+        "T3"
+      ]
+    },
+    {
+      "id": "T5",
+      "title": "Unit + API tests for AC1-AC8",
+      "owner_stage": "tests",
+      "depends_on": []
+    },
+    {
+      "id": "T6",
+      "title": "Service README",
+      "owner_stage": "docs",
+      "depends_on": []
+    }
+  ],
+  "risks": [
+    {
+      "risk": "In-memory rate limiter is per-instance",
+      "likelihood": "high",
+      "impact": "medium",
+      "mitigation": "Document; move to Redis when scaling horizontally"
+    },
+    {
+      "risk": "Lost click increments under concurrency",
+      "likelihood": "medium",
+      "impact": "medium",
+      "mitigation": "SQL-side atomic increment (UPDATE ... SET n = n + 1)"
+    },
+    {
+      "risk": "Open-redirect abuse / phishing",
+      "likelihood": "medium",
+      "impact": "high",
+      "mitigation": "Scheme allowlist, private-IP and credential rejection"
+    }
+  ],
+  "test_strategy": "Unit tests for pure components; API tests through TestClient on in-memory SQLite.",
+  "alternatives_considered": [
+    "Sequential IDs (rejected: enumerable)",
+    "Hash of URL as code (rejected: collisions, no per-owner links)"
+  ],
+  "decisions": [
+    "Random base62 codes of length 7 with retry-on-collision",
+    "Idempotency records stored in the DB, keyed by header, with request hash"
+  ]
+}

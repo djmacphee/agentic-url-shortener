@@ -1,0 +1,88 @@
+{
+  "summary": "HTTP service that shortens URLs, redirects, and reports click analytics.",
+  "problem_statement": "Users need short, shareable links that redirect to long URLs. Owners need click analytics. The service must tolerate client retries and abuse, and expose health probes.",
+  "functional": [
+    "POST /links creates a short link for an absolute http(s) URL",
+    "Optional custom alias and optional expiry on creation",
+    "GET /{code} redirects (302) to the target and records a click",
+    "GET /links/{code}/stats returns total clicks, clicks per day, top referrers",
+    "GET /links/{code} returns link metadata without counting a click"
+  ],
+  "non_functional": [
+    "Idempotent creation via Idempotency-Key header (safe client retries)",
+    "Per-client rate limiting on link creation (429 + Retry-After)",
+    "Unguessable short codes (random, not sequential)",
+    "Reject non-web schemes and internal/private targets",
+    "Liveness /healthz and readiness /readyz (checks DB)"
+  ],
+  "acceptance_criteria": [
+    {
+      "id": "AC1",
+      "criterion": "Given a valid URL, when POST /links, then 201 with a 7-char code and short_url"
+    },
+    {
+      "id": "AC2",
+      "criterion": "Given a code, when GET /{code}, then 302 to the target with Cache-Control: no-store"
+    },
+    {
+      "id": "AC3",
+      "criterion": "Given redirects with referrers, when GET stats, then totals, daily and top referrers are correct"
+    },
+    {
+      "id": "AC4",
+      "criterion": "Given the same Idempotency-Key and body, when POST twice, then the same link is returned (200)"
+    },
+    {
+      "id": "AC5",
+      "criterion": "Given a taken or reserved alias, when POST, then 409"
+    },
+    {
+      "id": "AC6",
+      "criterion": "Given javascript:, private IPs, localhost or credentials in URL, when POST, then 400"
+    },
+    {
+      "id": "AC7",
+      "criterion": "Given an expired link, when GET /{code}, then 410"
+    },
+    {
+      "id": "AC8",
+      "criterion": "Given a client over its rate limit, when POST, then 429 with Retry-After"
+    }
+  ],
+  "ambiguities": [
+    {
+      "id": "A1",
+      "question": "Do we need user accounts/auth for creating links?",
+      "options": [
+        "No auth (prototype)",
+        "API keys"
+      ],
+      "default_assumption": "No auth in v1; rate limiting mitigates abuse",
+      "blocking": false
+    },
+    {
+      "id": "A2",
+      "question": "Which redirect status: 301 or 302?",
+      "options": [
+        "301",
+        "302"
+      ],
+      "default_assumption": "302 so clicks are always counted (301 is cached by browsers)",
+      "blocking": false
+    }
+  ],
+  "assumptions": [
+    "Single-region deployment",
+    "SQLite locally, Postgres in hosted envs"
+  ],
+  "out_of_scope": [
+    "User accounts",
+    "Custom domains",
+    "Link editing"
+  ],
+  "risk_level": "medium",
+  "decisions": [
+    "Use 302 not 301 so browsers do not cache redirects and analytics stay accurate",
+    "Treat abuse protection as rate limiting + target validation for v1"
+  ]
+}
