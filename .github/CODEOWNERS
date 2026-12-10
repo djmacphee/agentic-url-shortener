@@ -1,0 +1,18 @@
+# Code owners are automatically requested for review on pull requests touching these paths.
+# The last matching pattern wins. Review is only *enforced* once branch protection has
+# "Require review from Code Owners" turned on (and approvals > 0).
+
+# Default owner for everything
+*                       @djmacphee
+
+# Delivery controls: changes here alter what is allowed to reach main
+/.github/               @djmacphee
+/scripts/protect_main.sh @djmacphee
+
+# Guardrails of the agentic orchestrator
+/orchestrator/gates.py    @djmacphee
+/orchestrator/policy.py   @djmacphee
+/orchestrator/gitops.py   @djmacphee
+
+# Recorded scenario fixtures (CI checks these match the reference implementation)
+/scenarios/recorded/      @djmacphee
