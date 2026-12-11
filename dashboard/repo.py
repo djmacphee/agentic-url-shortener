@@ -1,0 +1,395 @@
+"""Repository view for the dashboard: what is ready to merge, branch status, docs and architecture.
+
+Everything is derived from git (and, when the GitHub CLI is available and signed in, pull request
+and CI state). Nothing is stored and nothing can be changed from here: it is a read-only report.
+If `gh` is missing the page still works and says so, rather than guessing at CI status.
+
+    python -m dashboard.repo --out repo-status.html      # standalone page for slides or sharing
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DOCS = ROOT / "docs"
+MAIN = "main"
+
+CSS = """
+.repo h2{display:flex;align-items:center;gap:.5rem;margin:2rem 0 .8rem}
+.repo h2::before{content:"";width:6px;height:1.2em;border-radius:3px;
+background:linear-gradient(var(--brand),var(--brand2))}
+.pill{display:inline-block;padding:.15rem .65rem;border-radius:999px;font-size:.75rem;
+font-weight:700;letter-spacing:.2px}
+.pill.ready{background:var(--ok);color:#fff}.pill.merged{background:var(--merged);color:#fff}
+.pill.blocked{background:var(--bad);color:#fff}.pill.wait{background:var(--wait);color:#fff}
+.pill.info{background:#e0f2fe;color:#075985}
+.hero{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap}.hero h1{margin:0}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:1rem}
+.card{background:var(--card);border-radius:10px;padding:.9rem 1.1rem;border-left:5px solid #cbd5e1;
+box-shadow:0 1px 3px rgba(30,36,51,.08);transition:transform .12s,box-shadow .12s}
+.card:hover{transform:translateY(-2px);box-shadow:0 6px 16px rgba(30,36,51,.12)}
+.card.ready{border-left-color:var(--ok)}.card.merged{border-left-color:var(--merged)}
+.card.blocked{border-left-color:var(--bad)}.card.wait{border-left-color:var(--wait)}
+.card.info{border-left-color:var(--brand2)}.card.doc{border-left-color:var(--brand)}
+.card h3{margin:.4rem 0;font-size:1rem}.card p{margin:.3rem 0;font-size:.88rem}
+.checks span{margin-right:.5rem;white-space:nowrap;font-size:.8rem;font-weight:600}
+.note{background:#fffbeb;border:1px solid #fde68a;padding:.5rem .8rem;border-radius:8px;
+font-size:.85rem}
+.diagram{background:var(--card);border-radius:10px;padding:.8rem;margin:1rem 0;overflow:auto;
+box-shadow:0 1px 3px rgba(30,36,51,.08)}
+"""
+
+
+# ----------------------------------------------------------------------------- data collection
+
+
+def _run(args: list[str], timeout: int = 20) -> tuple[int, str]:
+    """Run a command in the repo; never raise (a missing tool is a normal, reportable state)."""
+    try:
+        p = subprocess.run(args,  # noqa: S603 - fixed argv, no shell, never user input
+                            cwd=ROOT, capture_output=True, text=True, timeout=timeout,
+                           encoding="utf-8", errors="replace")
+        return p.returncode, p.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return 127, ""
+
+
+def _git(*args: str) -> tuple[int, str]:
+    return _run(["git", *args])
+
+
+@dataclass
+class PullRequest:
+    number: int
+    state: str  # OPEN | MERGED | CLOSED
+    url: str
+    title: str
+    draft: bool
+    review: str
+    checks: list[tuple[str, str]]  # (name, "pass" | "fail" | "pending")
+
+
+@dataclass
+class Branch:
+    name: str
+    sha: str
+    subject: str
+    author: str
+    date: str
+    ahead: int
+    behind: int
+    conflicts: bool | None
+    is_current: bool
+    on_remote: bool
+    pr: PullRequest | None = None
+    verdict: str = ""
+    verdict_class: str = ""
+    reasons: list[str] = field(default_factory=list)
+
+
+@dataclass
+class RepoStatus:
+    base: str
+    branches: list[Branch]
+    dirty_files: int
+    gh_note: str
+    generated: str
+    tests: int
+    commits: int
+
+
+def _pull_requests() -> tuple[dict[str, PullRequest], str]:
+    code, out = _run(["gh", "pr", "list", "--state", "all", "--limit", "50", "--json",
+                      "number,state,url,title,isDraft,reviewDecision,headRefName,statusCheckRollup"],
+                     timeout=30)
+    if code != 0:
+        return {}, "GitHub CLI unavailable or not signed in: showing git-only status (no CI data)."
+    prs: dict[str, PullRequest] = {}
+    for d in json.loads(out or "[]"):
+        checks = []
+        for c in d.get("statusCheckRollup") or []:
+            concl = (c.get("conclusion") or c.get("state") or "").upper()
+            status = "pass" if concl in {"SUCCESS", "NEUTRAL", "SKIPPED"} else (
+                "pending" if c.get("status", "COMPLETED") != "COMPLETED" or concl in {"", "PENDING"}
+                else "fail")
+            checks.append((c.get("name") or c.get("context") or "check", status))
+        # Newest PR per branch wins (the list is newest first).
+        prs.setdefault(d["headRefName"], PullRequest(
+            d["number"], d["state"], d["url"], d["title"], bool(d.get("isDraft")),
+            d.get("reviewDecision") or "", checks))
+    return prs, ""
+
+
+def _judge(b: Branch) -> None:
+    """Turn raw facts into one verdict plus the reasons, most important first."""
+    pr = b.pr
+    if pr and pr.state == "MERGED":
+        b.verdict, b.verdict_class = "Merged", "merged"
+        b.reasons = [f"PR #{pr.number} merged"]
+        return
+    if b.ahead == 0:
+        b.verdict, b.verdict_class = "Nothing to merge", "info"
+        b.reasons = ["No commits ahead of " + MAIN]
+        return
+    blockers, waits = [], []
+    if b.conflicts:
+        blockers.append("merge conflicts with " + MAIN)
+    if pr is None:
+        waits.append("no pull request yet")
+    else:
+        if pr.state == "CLOSED":
+            blockers.append("PR closed without merging")
+        if pr.draft:
+            waits.append("PR is a draft")
+        if pr.review == "CHANGES_REQUESTED":
+            blockers.append("changes requested")
+        elif pr.review == "REVIEW_REQUIRED":
+            waits.append("review required")
+        failed = [n for n, s in pr.checks if s == "fail"]
+        if failed:
+            blockers.append("CI failing: " + ", ".join(failed))
+        elif any(s == "pending" for _, s in pr.checks):
+            waits.append("CI still running")
+        elif not pr.checks:
+            waits.append("no CI results")
+    if b.behind:
+        waits.append(f"{b.behind} commit(s) behind {MAIN}")
+    if blockers:
+        b.verdict, b.verdict_class, b.reasons = "Blocked", "blocked", blockers + waits
+    elif waits:
+        b.verdict, b.verdict_class, b.reasons = "Not yet", "wait", waits
+    else:
+        b.verdict, b.verdict_class = "Ready to merge", "ready"
+        b.reasons = [f"{len(pr.checks) if pr else 0} checks passing, no conflicts"]
+
+
+def collect() -> RepoStatus:
+    code, _ = _git("rev-parse", "--git-dir")
+    if code != 0:
+        raise RuntimeError("not a git repository")
+    # Compare against the remote main when it exists: that is what a merge would land on.
+    remote_main = "origin/" + MAIN
+    base = remote_main if _git("rev-parse", "--verify", "-q", remote_main)[0] == 0 else MAIN
+    _, current = _git("rev-parse", "--abbrev-ref", "HEAD")
+    fmt = "\x1f".join(["%(refname)", "%(objectname:short)", "%(subject)", "%(authorname)",
+                       "%(committerdate:short)"])
+    _, raw = _git("for-each-ref", f"--format={fmt}", "refs/heads", "refs/remotes/origin")
+    refs: dict[str, dict] = {}
+    for line in raw.splitlines():
+        ref, sha, subject, author, date = line.split("\x1f")
+        remote = ref.startswith("refs/remotes/origin/")
+        name = ref.removeprefix("refs/remotes/origin/" if remote else "refs/heads/")
+        if name in {"HEAD", MAIN}:
+            continue
+        entry = refs.setdefault(name, {"remote": False})
+        # Prefer the local tip for display; fall back to the remote one.
+        if not remote or "sha" not in entry:
+            entry.update(sha=sha, subject=subject, author=author, date=date, ref=ref)
+        entry["remote"] = entry["remote"] or remote
+    prs, gh_note = _pull_requests()
+    branches = []
+    for name, e in refs.items():
+        _, counts = _git("rev-list", "--left-right", "--count", f"{base}...{e['ref']}")
+        behind, ahead = (int(x) for x in counts.split()) if counts else (0, 0)
+        mt_code, _ = _git("merge-tree", "--write-tree", "--no-messages", base, e["ref"])
+        b = Branch(name, e["sha"], e["subject"], e["author"], e["date"], ahead, behind,
+                   conflicts={0: False, 1: True}.get(mt_code), is_current=name == current,
+                   on_remote=e["remote"], pr=prs.get(name))
+        _judge(b)
+        branches.append(b)
+    order = {"ready": 0, "wait": 1, "blocked": 2, "info": 3, "merged": 4}
+    branches.sort(key=lambda b: (order[b.verdict_class], b.name))
+    _, status = _git("status", "--porcelain")
+    _, n_commits = _git("rev-list", "--count", "HEAD")
+    tests = sum(len(re.findall(r"^\s*(?:async )?def test_", p.read_text(encoding="utf-8"), re.M))
+                for p in (ROOT / "tests").rglob("test_*.py"))
+    return RepoStatus(base, branches, len(status.splitlines()), gh_note,
+                      datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"), tests,
+                      int(n_commits or 0))
+
+
+# ----------------------------------------------------------------------------- docs
+
+
+@dataclass
+class Doc:
+    path: str
+    title: str
+    summary: str
+    lines: int
+    updated: str
+    status: str = ""
+
+    @property
+    def slug(self) -> str:
+        return Path(self.path).stem.lower().replace("_", "-")
+
+
+def _doc_summary(text: str) -> str:
+    para: list[str] = []
+    in_code = False
+    for line in text.splitlines()[1:]:
+        if line.startswith("```"):
+            in_code = not in_code
+            continue
+        s = line.strip()
+        if in_code or s.startswith(("#", "|", "* **", "---")):
+            if para:
+                break
+            continue
+        if not s:
+            if para:
+                break
+            continue
+        para.append(s.lstrip("> ").strip())
+    return re.sub(r"[*`]", "", " ".join(para))[:260]
+
+
+def collect_docs() -> list[Doc]:
+    docs = []
+    for p in sorted([*DOCS.glob("*.md"), *DOCS.glob("adr/*.md"), ROOT / "README.md"],
+                    key=lambda p: (p.parent != ROOT, p.parent.name != "docs", str(p))):
+        if not p.exists():
+            continue
+        text = p.read_text(encoding="utf-8")
+        title = next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ")), p.stem)
+        status = m.group(1) if (m := re.search(r"\*\*Status:\*\*\s*(\w+)", text)) else ""
+        rel = p.relative_to(ROOT).as_posix()
+        _, updated = _git("log", "-1", "--format=%cs", "--", rel)
+        docs.append(Doc(rel, title, _doc_summary(text), len(text.splitlines()), updated, status))
+    return docs
+
+
+# Sub-menu pages under Architecture: (slug, menu label, section number in ARCHITECTURE.md).
+ARCH_PAGES = [("system", "System at a glance", 1), ("workflow", "Workflow graph", 2)]
+
+
+def architecture_page(slug: str) -> tuple[str, str] | None:
+    """(title, markdown) for one architecture sub page, read from docs/ARCHITECTURE.md."""
+    path = DOCS / "ARCHITECTURE.md"
+    for sl, title, num in ARCH_PAGES:
+        if sl != slug or not path.exists():
+            continue
+        for block in re.split(r"(?m)^(?=## )", path.read_text(encoding="utf-8")):
+            if block.startswith(f"## {num}."):
+                return title, block.split("\n", 1)[1].strip()
+    return None
+
+
+def doc_markdown(slug: str) -> tuple[Doc, str] | None:
+    for d in collect_docs():
+        if d.slug == slug:
+            return d, (ROOT / d.path).read_text(encoding="utf-8")
+    return None
+
+
+# ----------------------------------------------------------------------------- rendering
+
+_CHECK = {"pass": ("✓", "ok"), "fail": ("✗", "bad"), "pending": ("…", "wait")}
+
+
+def _e(x: object) -> str:
+    return html.escape(str(x))
+
+
+def _tile(value: object, label: str, cls: str = "") -> str:
+    return (f"<div class='kpi k-{cls}'><b>{_e(value)}</b>"
+            f"<span class='muted'>{_e(label)}</span></div>")
+
+
+def _status_pill(status: str) -> str:
+    return f" · <span class='pill info'>{_e(status)}</span>" if status else ""
+
+
+def _branch_card(b: Branch) -> str:
+    pr = b.pr
+    pr_html = (f"<a href='{_e(pr.url)}'>PR #{pr.number}</a> · {_e(pr.state.lower())}"
+               if pr else "<span class='muted'>no PR</span>")
+    checks = "".join(
+        f"<span class='{_CHECK[s][1]}'>{_CHECK[s][0]} {_e(n)}</span>"
+        for n, s in (pr.checks if pr else []))
+    conflict = {True: "<span class='bad'>conflicts</span>",
+                False: "<span class='ok'>clean merge</span>",
+                None: "<span class='muted'>merge unknown</span>"}[b.conflicts]
+    current = "<span class='pill info'>checked out</span>" if b.is_current else ""
+    return (
+        f"<div class='card {b.verdict_class}'>"
+        f"<span class='pill {b.verdict_class}'>{_e(b.verdict)}</span> "
+        f"{current}"
+        f"<h3>{_e(b.name)}</h3><p class='muted'>{_e(b.subject)}<br>"
+        f"{_e(b.author)} · {_e(b.date)} · <code>{_e(b.sha)}</code></p>"
+        f"<p>{pr_html} · {conflict} · <b>{b.ahead}</b> ahead / <b>{b.behind}</b> behind</p>"
+        f"<p class='checks'>{checks}</p>"
+        f"<p class='muted'>{_e('; '.join(b.reasons))}</p></div>")
+
+
+def render(status: RepoStatus | None = None) -> str:
+    """The body of the page (the caller wraps it in the shared page chrome)."""
+    s = status or collect()
+    docs = collect_docs()
+    ready = [b for b in s.branches if b.verdict_class == "ready"]
+    blocked = [b for b in s.branches if b.verdict_class == "blocked"]
+    merged = [b for b in s.branches if b.verdict_class == "merged"]
+    open_prs = sum(1 for b in s.branches if b.pr and b.pr.state == "OPEN")
+    tiles = "".join([
+        _tile(len(ready), "ready to merge", "ok"),
+        _tile(len(blocked), "blocked", "bad"),
+        _tile(open_prs, "open PRs", "info"),
+        _tile(len(merged), "merged", "merged"),
+        _tile(s.commits, "commits", "info"),
+        _tile(s.tests, "tests", "ok"),
+        _tile(len(docs), "documents", "info"),
+        _tile(s.dirty_files, "uncommitted files", "wait" if s.dirty_files else "ok"),
+    ])
+    headline = (f"<span class='pill ready'>{len(ready)} ready to merge</span>" if ready else
+                "<span class='pill info'>nothing waiting to merge</span>")
+    cards = "".join(_branch_card(b) for b in s.branches) or "<p class='muted'>No branches yet.</p>"
+    note = f"<p class='note'>{_e(s.gh_note)}</p>" if s.gh_note else ""
+    return (
+        f"<style>{CSS}</style><div class='repo'>"
+        f"<div class='hero'><h1>Repository status</h1>{headline}</div>"
+        f"<p class='muted'>Compared against <code>{_e(s.base)}</code> · "
+        f"generated {_e(s.generated)}</p>"
+        f"{note}<div class='kpis'>{tiles}</div>"
+        f"<h2>Branches and merge readiness</h2><div class='cards'>{cards}</div>"
+        "</div>")
+
+
+def render_docs_index() -> str:
+    cards = "".join(
+        f"<a class='card doc' href='/docs/{_e(d.slug)}'><h3>{_e(d.title)}</h3>"
+        f"<p class='muted'><code>{_e(d.path)}</code></p><p>{_e(d.summary)}</p>"
+        f"<p class='muted'>{d.lines} lines · updated {_e(d.updated or 'uncommitted')}"
+        f"{_status_pill(d.status)}</p></a>"
+        for d in collect_docs())
+    return (f"<style>{CSS}</style><div class='repo'><h1>Documentation</h1>"
+            f"<p class='muted'>Everything under <code>docs/</code> plus the README, "
+            f"rendered from the repository.</p><div class='cards'>{cards}</div></div>")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Write the repository status page as one HTML file")
+    ap.add_argument("--out", default="repo-status.html")
+    ap.add_argument("--fetch", action="store_true", help="git fetch --prune first")
+    args = ap.parse_args(argv)
+    if args.fetch:
+        _git("fetch", "--prune")
+    from dashboard.app import _page  # lazy: app imports this module
+
+    Path(args.out).write_text(_page("Repository status", render(), "repo").body.decode("utf-8"),
+                              encoding="utf-8")
+    print(f"wrote {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

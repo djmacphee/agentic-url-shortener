@@ -30,7 +30,7 @@ serve:
 	$(PY) -m uvicorn shortener.app:app --reload --port 8000
 
 dashboard:
-	$(PY) -m uvicorn dashboard.app:app --port 8001
+	$(PY) -m uvicorn dashboard.app:app --port 8011
 
 fixtures:
 	$(PY) scripts/build_fixtures.py
