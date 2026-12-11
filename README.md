@@ -144,6 +144,8 @@ when idle, so the first request after a pause is slow.
 
 ## Testing approach
 
-69 tests, 83% line coverage, run in CI on Python 3.11–3.13 together with ruff, mypy and a check
-that fixtures have not drifted from the reference code. Details, limitations and trade-offs are
-in the [engineering summary](docs/ENGINEERING_SUMMARY.md#validation-approach).
+100 tests, 87% line coverage, run in CI on Python 3.11–3.13 together with ruff, docstring checks,
+mypy and a check that fixtures have not drifted from the reference code. An independent multi-model
+evaluation harness (`python -m evals`) also runs all three scenarios against live models and
+verifies generated services with an external HTTP contract suite. Details, limitations and
+trade-offs are in the [engineering summary](docs/ENGINEERING_SUMMARY.md#validation-approach).

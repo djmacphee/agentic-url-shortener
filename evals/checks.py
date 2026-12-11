@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from orchestrator.graph import Graph, GraphError, Stage
+from orchestrator.gates import validate_task_plan
 from orchestrator.runners import scrubbed_env
 from orchestrator.state import StageRecord
 
@@ -22,15 +22,7 @@ def _valid_task_plan(tasks: list[dict[str, Any]]) -> bool:
         True when the owners are exactly implement, tests and docs, every task has an ID and
         a title, and the dependencies form a valid graph.
     """
-    if {task["owner_stage"] for task in tasks} != {"implement", "tests", "docs"}:
-        return False
-    if not all(task["id"].strip() and task["title"].strip() for task in tasks):
-        return False
-    try:
-        Graph(Stage(task["id"], task["owner_stage"], tuple(task["depends_on"])) for task in tasks)
-    except GraphError:
-        return False
-    return True
+    return validate_task_plan(tasks)[0]
 
 
 def orchestration_checks(

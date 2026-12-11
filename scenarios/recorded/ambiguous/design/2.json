@@ -11,6 +11,35 @@
     "POST /links: 400 when target host (or parent domain) is denylisted",
     "GET /ops/safety -> {blocked_domain_attempts}"
   ],
+  "api_contracts": [
+    {
+      "method": "POST",
+      "path": "/links",
+      "status_codes": [
+        200,
+        201,
+        400,
+        409,
+        422,
+        429
+      ],
+      "request_fields": [
+        "url"
+      ],
+      "response_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/ops/safety",
+      "status_codes": [
+        200
+      ],
+      "request_fields": [],
+      "response_fields": [
+        "blocked_domain_attempts"
+      ]
+    }
+  ],
   "schema_changes": [],
   "migration_notes": "",
   "impacted_modules": [

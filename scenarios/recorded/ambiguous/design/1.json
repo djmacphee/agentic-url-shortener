@@ -10,6 +10,7 @@
   "api_changes": [
     "POST /links: 400 when target host is denylisted"
   ],
+  "api_contracts": [],
   "schema_changes": [],
   "migration_notes": "",
   "impacted_modules": [

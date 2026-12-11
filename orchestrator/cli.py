@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 from orchestrator.audit import read_entries, verify
+from orchestrator.graph import Graph, Stage
 from orchestrator.metrics import aggregate, run_metrics
 from orchestrator.pipeline import build_sdlc_graph
 from orchestrator.runtime import build_engine, new_run_id, runs_root
@@ -43,6 +44,21 @@ def _state() -> StateStore:
     return StateStore(runs_root() / "orchestrator.db")
 
 
+def _run_graph(run_config: dict) -> Graph:
+    """Reconstruct the workflow graph persisted with a run, or fall back to the default graph.
+
+    Args:
+        run_config: The run's stored configuration dict.
+
+    Returns:
+        The reconstructed ``Graph`` instance.
+    """
+    raw = run_config.get("graph")
+    if isinstance(raw, dict) and raw:
+        return Graph(Stage.from_dict(d) for d in raw.values())
+    return build_sdlc_graph()
+
+
 def _print_status(state: StateStore, run_id: str) -> None:
     """Print a run's status and one line per stage, with hints for waiting stages.
 
@@ -54,7 +70,7 @@ def _print_status(state: StateStore, run_id: str) -> None:
     print(f"\nRun {run_id}  [{run.status}]  scenario={run.scenario}")
     print(f"Workspace: {run.workspace}  (branch {run.config['branch']})")
     stages = state.stages(run_id)
-    for sid in build_sdlc_graph().order:
+    for sid in _run_graph(run.config).order:
         rec = stages[sid]
         extra = []
         if rec.attempts > 1:
@@ -97,10 +113,9 @@ def _engine_for(run_id: str, args: argparse.Namespace):
     Returns:
         The (engine, state) pair from build_engine.
     """
-    state = _state()
-    run = state.get_run(run_id)
+    with _state() as state:
+        run = state.get_run(run_id)
     scenario = load_scenario(run.scenario)
-    state.close()
     return build_engine(
         scenario, provider=args.provider or run.config.get("provider", "replay"),
         fallback_provider=getattr(args, "fallback_provider", None),
@@ -131,18 +146,21 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
     run_id = args.run_id or new_run_id(scenario.id)
     target = Path(args.target_repo).resolve() if args.target_repo else None
-    engine.create_run(run_id, scenario.id, scenario.requirement,
-                      baseline=None if target else build_baseline(scenario.baseline),
-                      target_repo=target)
-    run = state.get_run(run_id)
-    state.update_run(run_id, config={**run.config, "provider": args.provider,
-                                     "approval": args.approval, "options": options})
-    print(f"Run {run_id}: {scenario.title}\nProvider={args.provider} approvals={args.approval}")
-    status = asyncio.run(engine.run(run_id))
-    _print_status(state, run_id)
-    _print_metrics(run_id)
-    print(f"\nAudit log: {runs_root() / run_id / 'audit.jsonl'}")
-    return 0 if status.value in ("succeeded", "paused") else 1
+    try:
+        engine.create_run(run_id, scenario.id, scenario.requirement,
+                          baseline=None if target else build_baseline(scenario.baseline),
+                          target_repo=target)
+        run = state.get_run(run_id)
+        state.update_run(run_id, config={**run.config, "provider": args.provider,
+                                         "approval": args.approval, "options": options})
+        print(f"Run {run_id}: {scenario.title}\nProvider={args.provider} approvals={args.approval}")
+        status = asyncio.run(engine.run(run_id))
+        _print_status(state, run_id)
+        _print_metrics(run_id)
+        print(f"\nAudit log: {runs_root() / run_id / 'audit.jsonl'}")
+        return 0 if status.value in ("succeeded", "paused") else 1
+    finally:
+        state.close()
 
 
 def cmd_resume(args: argparse.Namespace) -> int:
@@ -157,11 +175,14 @@ def cmd_resume(args: argparse.Namespace) -> int:
         0 if the run succeeded or paused, 1 otherwise.
     """
     engine, state = _engine_for(args.run_id, args)
-    (runs_root() / args.run_id / "STOP").unlink(missing_ok=True)
-    status = asyncio.run(engine.run(args.run_id))
-    _print_status(state, args.run_id)
-    _print_metrics(args.run_id)
-    return 0 if status.value in ("succeeded", "paused") else 1
+    try:
+        (runs_root() / args.run_id / "STOP").unlink(missing_ok=True)
+        status = asyncio.run(engine.run(args.run_id))
+        _print_status(state, args.run_id)
+        _print_metrics(args.run_id)
+        return 0 if status.value in ("succeeded", "paused") else 1
+    finally:
+        state.close()
 
 
 def cmd_approve(args: argparse.Namespace) -> int:
@@ -176,14 +197,16 @@ def cmd_approve(args: argparse.Namespace) -> int:
     Returns:
         0 if the decision was recorded, 2 if the stage is not awaiting approval.
     """
-    state = _state()
-    rec = state.stage(args.run_id, args.stage)
-    if rec.status != StageStatus.AWAITING_APPROVAL or not rec.input_hash:
-        print(f"stage {args.stage} is {rec.status}, not awaiting approval", file=sys.stderr)
-        return 2
-    kind = "policy_approval" if rec.commit_sha else "approval"
-    state.record_decision(args.run_id, args.stage, rec.input_hash, kind,
-                          {"approved": not args.reject}, f"human:{args.by}", args.reason)
+    with _state() as state:
+        run = state.get_run(args.run_id)
+        rec = state.stage(args.run_id, args.stage)
+        if rec.status != StageStatus.AWAITING_APPROVAL or not rec.input_hash:
+            print(f"stage {args.stage} is {rec.status}, not awaiting approval", file=sys.stderr)
+            return 2
+        stage_def = _run_graph(run.config).stages.get(args.stage)
+        kind = "approval" if (stage_def and stage_def.kind == "human") else "policy_approval"
+        state.record_decision(args.run_id, args.stage, rec.input_hash, kind,
+                              {"approved": not args.reject}, f"human:{args.by}", args.reason)
     verb = "Rejected" if args.reject else "Approved"
     print(f"{verb} {args.stage} as {args.by}. Run `orch resume {args.run_id}` to continue.")
     return 0
@@ -200,14 +223,14 @@ def cmd_clarify(args: argparse.Namespace) -> int:
     Returns:
         0 if the answers were recorded, 2 if the stage is not awaiting input.
     """
-    state = _state()
-    rec = state.stage(args.run_id, "clarify")
-    if rec.status != StageStatus.AWAITING_INPUT or not rec.input_hash:
-        print(f"clarify is {rec.status}, not awaiting input", file=sys.stderr)
-        return 2
-    answers = dict(a.split("=", 1) for a in args.answer)
-    state.record_decision(args.run_id, "clarify", rec.input_hash, "input",
-                          {"answers": answers}, f"human:{args.by}")
+    with _state() as state:
+        rec = state.stage(args.run_id, "clarify")
+        if rec.status != StageStatus.AWAITING_INPUT or not rec.input_hash:
+            print(f"clarify is {rec.status}, not awaiting input", file=sys.stderr)
+            return 2
+        answers = dict(a.split("=", 1) for a in args.answer)
+        state.record_decision(args.run_id, "clarify", rec.input_hash, "input",
+                              {"answers": answers}, f"human:{args.by}")
     print(f"Recorded {len(answers)} answer(s). Run `orch resume {args.run_id}` to continue.")
     return 0
 
@@ -224,7 +247,8 @@ def cmd_amend(args: argparse.Namespace) -> int:
     Returns:
         Always 0.
     """
-    _state().add_event(args.run_id, "amend_requirement", {"text": args.text}, f"human:{args.by}")
+    with _state() as state:
+        state.add_event(args.run_id, "amend_requirement", {"text": args.text}, f"human:{args.by}")
     print(f"Amendment queued; it is applied (and the plan re-planned) when {args.run_id} resumes.")
     return 0
 
@@ -253,7 +277,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     Returns:
         Always 0.
     """
-    _print_status(_state(), args.run_id)
+    with _state() as state:
+        _print_status(state, args.run_id)
     _print_metrics(args.run_id)
     return 0
 
@@ -264,8 +289,9 @@ def cmd_list(_: argparse.Namespace) -> int:
     Returns:
         Always 0.
     """
-    for run in _state().list_runs():
-        print(f"{run.run_id:<36} {run.status:<10} {run.scenario}")
+    with _state() as state:
+        for run in state.list_runs():
+            print(f"{run.run_id:<36} {run.status:<10} {run.scenario}")
     print("\nScenarios: " + ", ".join(list_scenarios()))
     return 0
 
@@ -322,8 +348,13 @@ def cmd_graph(args: argparse.Namespace) -> int:
     Returns:
         Always 0.
     """
-    statuses = _state().statuses(args.run_id) if args.run_id else None
-    print(build_sdlc_graph().to_mermaid(statuses))
+    if args.run_id:
+        with _state() as state:
+            run = state.get_run(args.run_id)
+            statuses = state.statuses(args.run_id)
+        print(_run_graph(run.config).to_mermaid(statuses))
+    else:
+        print(build_sdlc_graph().to_mermaid(None))
     return 0
 
 
@@ -341,8 +372,10 @@ def main(argv: list[str] | None = None) -> int:
 
     r = sub.add_parser("run", help="start a scenario run")
     r.add_argument("scenario")
-    r.add_argument("--provider", default="replay", choices=["replay", "anthropic", "openai"])
-    r.add_argument("--fallback-provider", choices=["replay", "anthropic", "openai"])
+    r.add_argument("--provider", default="replay",
+                   choices=["replay", "claude-cli", "anthropic", "openai"])
+    r.add_argument("--fallback-provider",
+                   choices=["replay", "claude-cli", "anthropic", "openai"])
     r.add_argument("--record", action="store_true", help="save live responses as fixtures")
     r.add_argument("--approval", default="auto", choices=["auto", "interactive", "deferred"],
                    help="auto = scripted demo approvals (labelled in audit); deferred = pause")

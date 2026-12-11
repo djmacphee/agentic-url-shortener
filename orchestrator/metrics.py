@@ -31,6 +31,29 @@ def _ts(entry: dict[str, Any]) -> datetime:
     return datetime.fromisoformat(entry["ts"])
 
 
+def _merged_seconds(intervals: list[tuple[datetime, datetime]]) -> float:
+    """Sum the wall-clock duration covered by possibly overlapping time intervals.
+
+    Args:
+        intervals: Pairs of ``(start, end)`` datetimes. Inverted intervals are ignored.
+
+    Returns:
+        Total non-overlapping seconds covered by the intervals.
+    """
+    valid = sorted((s, e) for s, e in intervals if e > s)
+    if not valid:
+        return 0.0
+    total = 0.0
+    cur_start, cur_end = valid[0]
+    for start, end in valid[1:]:
+        if start <= cur_end:
+            cur_end = max(cur_end, end)
+        else:
+            total += (cur_end - cur_start).total_seconds()
+            cur_start, cur_end = start, end
+    return total + (cur_end - cur_start).total_seconds()
+
+
 def run_metrics(entries: list[dict[str, Any]]) -> dict[str, Any]:
     """Compute reliability metrics for one run from its audit entries.
 
@@ -43,29 +66,45 @@ def run_metrics(entries: list[dict[str, Any]]) -> dict[str, Any]:
     """
     counts: dict[str, int] = defaultdict(int)
     stage_attempts: dict[str, int] = defaultdict(int)
+    stage_exec_attempts: dict[str, int] = defaultdict(int)
     stage_first_try: dict[str, bool] = {}
     open_failures: dict[str, datetime] = {}
     repair_times: list[float] = []
     stage_durations: dict[str, float] = defaultdict(float)
     attempt_start: dict[str, datetime] = {}
     waiting_since: dict[str, datetime] = {}
-    human_wait = 0.0
+    wait_intervals: list[tuple[datetime, datetime]] = []
 
     for e in entries:
         ev, stage = e["event"], e.get("stage")
-        if ev in {"attempt_failed", "gate_failed", "policy_blocked"}:
+        data = e.get("data") or {}
+        if ev in {"attempt_failed", "gate_failed"}:
             counts["failed_attempts"] += 1
+            if stage and stage not in open_failures:
+                open_failures[stage] = _ts(e)
+            if stage:
+                stage_first_try.setdefault(stage, False)
+        elif ev == "policy_blocked":
+            # Policy blocks immediately raise GateFailure, which logs gate_failed; avoid
+            # double-counting failed_attempts while still tracking first-pass and MTTR.
+            counts["policy_blocked"] += 1
             if stage and stage not in open_failures:
                 open_failures[stage] = _ts(e)
             if stage:
                 stage_first_try.setdefault(stage, False)
         elif ev == "attempt_started" and stage:
             stage_attempts[stage] += 1
+            stage_exec_attempts[stage] += 1
             attempt_start[stage] = _ts(e)
-            if stage_attempts[stage] > 1:
+            attempt_num = data.get("attempt")
+            is_retry = attempt_num > 1 if isinstance(attempt_num, int) else (
+                stage_exec_attempts[stage] > 1
+            )
+            if is_retry:
                 counts["retries"] += 1
         elif ev == "stage_succeeded" and stage:
             stage_first_try.setdefault(stage, True)
+            stage_exec_attempts[stage] = 0
             if stage in open_failures:
                 repair_times.append((_ts(e) - open_failures.pop(stage)).total_seconds())
             if stage in attempt_start:
@@ -73,12 +112,19 @@ def run_metrics(entries: list[dict[str, Any]]) -> dict[str, Any]:
         elif ev in {"rollback", "fallback_used", "rework_requested", "replan_invalidated",
                     "safe_stop", "approval_granted", "approval_rejected", "policy_escalated"}:
             counts[ev] += 1
+            if ev == "replan_invalidated" and stage:
+                stage_exec_attempts[stage] = 0
+            if ev == "rework_requested":
+                target = data.get("target")
+                if isinstance(target, str):
+                    stage_exec_attempts[target] = 0
         elif ev == "awaiting_human" and stage:
             waiting_since[stage] = _ts(e)
         # Time spent waiting for a human is excluded from "active" latency.
         if ev in HUMAN_RESPONSES and stage in waiting_since:
-            human_wait += (_ts(e) - waiting_since.pop(stage)).total_seconds()
+            wait_intervals.append((waiting_since.pop(stage), _ts(e)))
 
+    human_wait = _merged_seconds(wait_intervals)
     starts = [e for e in entries if e["event"] in {"run_started", "run_resumed"}]
     ends = [e for e in entries if e["event"] == "run_finished"]
     e2e = (_ts(ends[-1]) - _ts(starts[0])).total_seconds() if starts and ends else None
@@ -103,7 +149,9 @@ def run_metrics(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "stage_active_seconds": {k: round(v, 3) for k, v in stage_durations.items()},
         "e2e_latency_seconds": round(e2e, 3) if e2e is not None else None,
         "human_wait_seconds": round(human_wait, 3),
-        "active_latency_seconds": round(e2e - human_wait, 3) if e2e is not None else None,
+        "active_latency_seconds": (
+            round(max(0.0, e2e - human_wait), 3) if e2e is not None else None
+        ),
     }
 
 
