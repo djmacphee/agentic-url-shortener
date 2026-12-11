@@ -22,6 +22,7 @@ pytestmark = pytest.mark.e2e
 
 
 def run_scenario(name: str, tmp_path: Path, **kw):
+    """Run a scenario in replay mode and return status, state store, audit entries and workspace."""
     scenario = load_scenario(name)
     engine, state = build_engine(scenario, root=tmp_path, backoff_scale=0, **kw)
     engine.create_run("run", scenario.id, scenario.requirement,
@@ -32,16 +33,19 @@ def run_scenario(name: str, tmp_path: Path, **kw):
 
 
 def _events(entries, name):
+    """Return the audit entries with the given event name."""
     return [e for e in entries if e["event"] == name]
 
 
 def _main_files(ws: Path) -> set[str]:
+    """Return the paths tracked on the workspace's main branch."""
     out = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main"], cwd=ws,
                          capture_output=True, text=True, check=True).stdout
     return set(out.split())
 
 
 def test_greenfield(tmp_path: Path) -> None:
+    """The greenfield scenario succeeds, skips clarify, uses a fallback and merges the service."""
     status, state, entries, ws = run_scenario("greenfield", tmp_path)
     assert status == RunStatus.SUCCEEDED
     assert state.stage("run", "clarify").status == StageStatus.SKIPPED
@@ -54,6 +58,7 @@ def test_greenfield(tmp_path: Path) -> None:
 
 
 def test_brownfield_rework_loop(tmp_path: Path) -> None:
+    """The brownfield scenario computes blast radius, reworks once and merges the fix."""
     status, state, entries, ws = run_scenario("brownfield", tmp_path)
     assert status == RunStatus.SUCCEEDED
     design = state.stage("run", "design").output
@@ -67,6 +72,7 @@ def test_brownfield_rework_loop(tmp_path: Path) -> None:
 
 
 def test_ambiguous_clarify_replan_policy(tmp_path: Path) -> None:
+    """The ambiguous scenario clarifies, replans, blocks an unsafe change and merges safe code."""
     status, state, entries, ws = run_scenario("ambiguous", tmp_path)
     assert status == RunStatus.SUCCEEDED
     assert _events(entries, "input_received")
@@ -83,6 +89,7 @@ def test_ambiguous_clarify_replan_policy(tmp_path: Path) -> None:
 
 
 def test_deferred_mode_pauses_at_first_human_gate(tmp_path: Path) -> None:
+    """Deferred approval mode pauses the run at the first human gate."""
     status, state, entries, _ = run_scenario("ambiguous", tmp_path, approval="deferred")
     assert status == RunStatus.PAUSED
     assert state.stage("run", "clarify").status == StageStatus.AWAITING_INPUT
@@ -90,6 +97,7 @@ def test_deferred_mode_pauses_at_first_human_gate(tmp_path: Path) -> None:
 
 
 def test_release_rejection_never_touches_main(tmp_path: Path) -> None:
+    """Rejecting the release approval fails the run and leaves main untouched."""
     from orchestrator.approvals import ScriptedGateway
 
     gw = ScriptedGateway(reject_stages=frozenset({"release_approval"}))

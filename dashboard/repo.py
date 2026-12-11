@@ -21,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
+TEST_PLAN = ROOT / "test-plan.md"
 MAIN = "main"
 
 CSS = """
@@ -53,7 +54,15 @@ box-shadow:0 1px 3px rgba(30,36,51,.08)}
 
 
 def _run(args: list[str], timeout: int = 20) -> tuple[int, str]:
-    """Run a command in the repo; never raise (a missing tool is a normal, reportable state)."""
+    """Run a command in the repo; never raise (a missing tool is a normal, reportable state).
+
+    Args:
+        args: The argv list; no shell is involved.
+        timeout: Seconds before the command is abandoned.
+
+    Returns:
+        The exit code and stripped stdout. A missing executable or a timeout gives (127, "").
+    """
     try:
         p = subprocess.run(args,  # noqa: S603 - fixed argv, no shell, never user input
                             cwd=ROOT, capture_output=True, text=True, timeout=timeout,
@@ -64,11 +73,30 @@ def _run(args: list[str], timeout: int = 20) -> tuple[int, str]:
 
 
 def _git(*args: str) -> tuple[int, str]:
+    """Run a git command in the repo.
+
+    Args:
+        *args: Arguments after `git`.
+
+    Returns:
+        The exit code and stripped stdout, as from `_run`.
+    """
     return _run(["git", *args])
 
 
 @dataclass
 class PullRequest:
+    """A GitHub pull request as reported by the `gh` CLI.
+
+    Attributes:
+        number: PR number.
+        state: OPEN, MERGED or CLOSED.
+        url: Web address of the PR.
+        title: PR title.
+        draft: True if it is a draft.
+        review: Review decision, or "" if none.
+        checks: (name, status) pairs where status is "pass", "fail" or "pending".
+    """
     number: int
     state: str  # OPEN | MERGED | CLOSED
     url: str
@@ -80,6 +108,24 @@ class PullRequest:
 
 @dataclass
 class Branch:
+    """A branch with its merge-readiness facts and verdict.
+
+    Attributes:
+        name: Branch name.
+        sha: Short hash of the tip commit shown.
+        subject: Subject of the tip commit.
+        author: Author of the tip commit.
+        date: Date of the tip commit.
+        ahead: Commits on the branch not on the base.
+        behind: Commits on the base not on the branch.
+        conflicts: True or False from a trial merge; None if it could not be determined.
+        is_current: True if checked out.
+        on_remote: True if it exists on origin.
+        pr: The branch's pull request, if any.
+        verdict: Headline verdict set by `_judge`.
+        verdict_class: Style class for the verdict.
+        reasons: Reasons behind the verdict, most important first.
+    """
     name: str
     sha: str
     subject: str
@@ -98,6 +144,17 @@ class Branch:
 
 @dataclass
 class RepoStatus:
+    """Snapshot of the repository for the status page.
+
+    Attributes:
+        base: Ref the branches are compared against.
+        branches: Branch facts and verdicts, sorted for display.
+        dirty_files: Number of uncommitted files.
+        gh_note: Explanation shown when GitHub data is unavailable, else "".
+        generated: Generation timestamp text.
+        tests: Number of test functions found under tests/.
+        commits: Number of commits reachable from HEAD.
+    """
     base: str
     branches: list[Branch]
     dirty_files: int
@@ -108,6 +165,14 @@ class RepoStatus:
 
 
 def _pull_requests() -> tuple[dict[str, PullRequest], str]:
+    """Fetch recent pull requests with their CI state through the GitHub CLI.
+
+    Calls `gh pr list` (which contacts GitHub).
+
+    Returns:
+        A mapping from head branch name to its newest PR, and a note that is non-empty when
+        `gh` is unavailable or not signed in.
+    """
     code, out = _run(["gh", "pr", "list", "--state", "all", "--limit", "50", "--json",
                       "number,state,url,title,isDraft,reviewDecision,headRefName,statusCheckRollup"],
                      timeout=30)
@@ -130,7 +195,13 @@ def _pull_requests() -> tuple[dict[str, PullRequest], str]:
 
 
 def _judge(b: Branch) -> None:
-    """Turn raw facts into one verdict plus the reasons, most important first."""
+    """Turn raw facts into one verdict plus the reasons, most important first.
+
+    Sets `verdict`, `verdict_class` and `reasons` on the branch in place.
+
+    Args:
+        b: The branch to judge.
+    """
     pr = b.pr
     if pr and pr.state == "MERGED":
         b.verdict, b.verdict_class = "Merged", "merged"
@@ -173,6 +244,16 @@ def _judge(b: Branch) -> None:
 
 
 def collect() -> RepoStatus:
+    """Gather branch, PR and repository facts into a RepoStatus.
+
+    Runs several read-only git commands and, when available, the GitHub CLI.
+
+    Returns:
+        The repository snapshot.
+
+    Raises:
+        RuntimeError: The working directory is not a git repository.
+    """
     code, _ = _git("rev-parse", "--git-dir")
     if code != 0:
         raise RuntimeError("not a git repository")
@@ -222,6 +303,16 @@ def collect() -> RepoStatus:
 
 @dataclass
 class Doc:
+    """A markdown document in the repository.
+
+    Attributes:
+        path: Path relative to the repository root, with forward slashes.
+        title: First top-level heading, or the file stem.
+        summary: First paragraph, trimmed.
+        lines: Line count.
+        updated: Date of the last commit touching it, or "" if uncommitted.
+        status: Value of a "Status:" marker in the text, else "".
+    """
     path: str
     title: str
     summary: str
@@ -231,10 +322,23 @@ class Doc:
 
     @property
     def slug(self) -> str:
+        """Return the URL slug for the document.
+
+        Returns:
+            The lower-case file stem with underscores replaced by hyphens.
+        """
         return Path(self.path).stem.lower().replace("_", "-")
 
 
 def _doc_summary(text: str) -> str:
+    """Extract the first prose paragraph of a markdown document.
+
+    Args:
+        text: Markdown source; the first line (the title) is skipped.
+
+    Returns:
+        The paragraph with markdown emphasis and code marks removed, at most 260 characters.
+    """
     para: list[str] = []
     in_code = False
     for line in text.splitlines()[1:]:
@@ -255,8 +359,15 @@ def _doc_summary(text: str) -> str:
 
 
 def collect_docs() -> list[Doc]:
+    """List the README, the test plan and every markdown file under docs/ and docs/adr/.
+
+    Runs `git log` for each file to find its last update.
+
+    Returns:
+        The documents, with the README first.
+    """
     docs = []
-    for p in sorted([*DOCS.glob("*.md"), *DOCS.glob("adr/*.md"), ROOT / "README.md"],
+    for p in sorted([*DOCS.glob("*.md"), *DOCS.glob("adr/*.md"), ROOT / "README.md", TEST_PLAN],
                     key=lambda p: (p.parent != ROOT, p.parent.name != "docs", str(p))):
         if not p.exists():
             continue
@@ -269,12 +380,44 @@ def collect_docs() -> list[Doc]:
     return docs
 
 
+def latest_eval_summary(evals_dir: Path) -> tuple[str, str] | None:
+    """Read the summary of the most recent evaluation run.
+
+    Evaluation runs are directories named ``eval-<date>-<time>-<id>``, so the newest one sorts
+    last. Links in the summary point at files relative to the run directory, which the
+    dashboard does not serve, so they are reduced to their text.
+
+    Args:
+        evals_dir: Directory holding the evaluation runs, normally ``.runs/evals``.
+
+    Returns:
+        ``(run name, summary markdown)`` for the newest run that has a ``summary.md``, or None
+        when there is none.
+    """
+    if not evals_dir.is_dir():
+        return None
+    runs = sorted(p.parent for p in evals_dir.glob("*/summary.md"))
+    if not runs:
+        return None
+    latest = runs[-1]
+    text = (latest / "summary.md").read_text(encoding="utf-8")
+    text = re.sub(r"\[([^\]]*)\]\((?!https?://)[^)]*\)", r"\1", text)
+    return latest.name, text
+
+
 # Sub-menu pages under Architecture: (slug, menu label, section number in ARCHITECTURE.md).
 ARCH_PAGES = [("system", "System at a glance", 1), ("workflow", "Workflow graph", 2)]
 
 
 def architecture_page(slug: str) -> tuple[str, str] | None:
-    """(title, markdown) for one architecture sub page, read from docs/ARCHITECTURE.md."""
+    """Return one architecture sub page, read from docs/ARCHITECTURE.md.
+
+    Args:
+        slug: Identifier from ARCH_PAGES.
+
+    Returns:
+        (title, markdown) for the page, or None if the slug or its section is not found.
+    """
     path = DOCS / "ARCHITECTURE.md"
     for sl, title, num in ARCH_PAGES:
         if sl != slug or not path.exists():
@@ -286,6 +429,14 @@ def architecture_page(slug: str) -> tuple[str, str] | None:
 
 
 def doc_markdown(slug: str) -> tuple[Doc, str] | None:
+    """Return a document and its markdown source.
+
+    Args:
+        slug: The document's slug.
+
+    Returns:
+        (Doc, markdown), or None if no document has that slug.
+    """
     for d in collect_docs():
         if d.slug == slug:
             return d, (ROOT / d.path).read_text(encoding="utf-8")
@@ -298,19 +449,53 @@ _CHECK = {"pass": ("✓", "ok"), "fail": ("✗", "bad"), "pending": ("…", "wai
 
 
 def _e(x: object) -> str:
+    """Escape a value for safe inclusion in HTML.
+
+    Args:
+        x: Any value; it is converted with `str`.
+
+    Returns:
+        The escaped text.
+    """
     return html.escape(str(x))
 
 
 def _tile(value: object, label: str, cls: str = "") -> str:
+    """Render one KPI tile.
+
+    Args:
+        value: The figure to show.
+        label: Caption under the figure.
+        cls: Colour class suffix.
+
+    Returns:
+        HTML for the tile.
+    """
     return (f"<div class='kpi k-{cls}'><b>{_e(value)}</b>"
             f"<span class='muted'>{_e(label)}</span></div>")
 
 
 def _status_pill(status: str) -> str:
+    """Render a document status as a pill, with a leading separator.
+
+    Args:
+        status: Status text; may be empty.
+
+    Returns:
+        HTML for the pill, or "" when there is no status.
+    """
     return f" · <span class='pill info'>{_e(status)}</span>" if status else ""
 
 
 def _branch_card(b: Branch) -> str:
+    """Render one branch as a card showing its verdict, PR, checks and reasons.
+
+    Args:
+        b: The branch to render.
+
+    Returns:
+        HTML for the card.
+    """
     pr = b.pr
     pr_html = (f"<a href='{_e(pr.url)}'>PR #{pr.number}</a> · {_e(pr.state.lower())}"
                if pr else "<span class='muted'>no PR</span>")
@@ -333,7 +518,16 @@ def _branch_card(b: Branch) -> str:
 
 
 def render(status: RepoStatus | None = None) -> str:
-    """The body of the page (the caller wraps it in the shared page chrome)."""
+    """Render the repository status body.
+
+    The caller wraps it in the shared page chrome.
+
+    Args:
+        status: A precomputed snapshot; collected now when omitted.
+
+    Returns:
+        HTML for the status view.
+    """
     s = status or collect()
     docs = collect_docs()
     ready = [b for b in s.branches if b.verdict_class == "ready"]
@@ -365,6 +559,11 @@ def render(status: RepoStatus | None = None) -> str:
 
 
 def render_docs_index() -> str:
+    """Render the index of repository documents as cards.
+
+    Returns:
+        HTML for the documentation index.
+    """
     cards = "".join(
         f"<a class='card doc' href='/docs/{_e(d.slug)}'><h3>{_e(d.title)}</h3>"
         f"<p class='muted'><code>{_e(d.path)}</code></p><p>{_e(d.summary)}</p>"
@@ -377,6 +576,15 @@ def render_docs_index() -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Write the repository status page to a standalone HTML file.
+
+    Args:
+        argv: Command-line arguments; `sys.argv[1:]` when None. Supports `--out` and `--fetch`
+            (run `git fetch --prune` first, which uses the network).
+
+    Returns:
+        Process exit code, 0 on success.
+    """
     ap = argparse.ArgumentParser(description="Write the repository status page as one HTML file")
     ap.add_argument("--out", default="repo-status.html")
     ap.add_argument("--fetch", action="store_true", help="git fetch --prune first")

@@ -28,45 +28,51 @@ requirements ∥ codebase_index → clarify? → design → schema_approval? →
 
 Requires **Python 3.11+** and **git**.
 
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1          # macOS/Linux: source .venv/bin/activate
-pip install -r requirements-dev.txt
+```bash
+python3 -m venv .venv
+if [[ -f .venv/Scripts/activate ]]; then
+    source .venv/Scripts/activate  # Cygwin or Git Bash with Windows Python
+else
+    source .venv/bin/activate     # Linux or macOS
+fi
+python -m pip install -r requirements-dev.txt
 ```
 
 Run the tests (unit, integration and the three end-to-end scenarios):
 
-```powershell
+```bash
 python -m pytest
 ```
 
 Run a scenario end to end (replay mode, scripted approvals that are labelled as such in the audit
 log):
 
-```powershell
+```bash
 python -m orchestrator run greenfield
 ```
 
 Run with **real human checkpoints** (the run pauses at each gate; approve, then resume):
 
-```powershell
+```bash
 python -m orchestrator run brownfield --approval deferred
-python -m orchestrator approve <run-id> schema_approval --by <your-name> --reason "additive column"
-python -m orchestrator resume <run-id>
+run_id=YOUR_RUN_ID  # Use the run ID printed above.
+python -m orchestrator approve "$run_id" schema_approval --by "your-name" --reason "additive column"
+python -m orchestrator resume "$run_id"
 ```
 
 Inspect what happened:
 
-```powershell
-python -m orchestrator status <run-id>
-python -m orchestrator audit <run-id> --verify
+```bash
+run_id=YOUR_RUN_ID
+python -m orchestrator status "$run_id"
+python -m orchestrator audit "$run_id" --verify
 python -m orchestrator report
 python -m uvicorn dashboard.app:app --port 8011     # http://localhost:8011
 ```
 
 Run the URL shortener itself:
 
-```powershell
+```bash
 python -m uvicorn shortener.app:app --reload        # http://localhost:8000/docs
 ```
 
@@ -91,14 +97,20 @@ Scenarios: `greenfield`, `brownfield`, `ambiguous` (see [docs/SCENARIOS.md](docs
 
 ### Live models
 
-```powershell
-pip install -r requirements-llm.txt
+```bash
+python -m pip install -r requirements-llm.txt
 ant auth login        # or set ANTHROPIC_API_KEY
 python -m orchestrator run ambiguous --provider anthropic --fallback-provider replay --approval interactive
 ```
 
 The default model is `claude-opus-5-5` (override with `ORCH_ANTHROPIC_MODEL`). Add `--record`
 to save live responses as replay fixtures.
+
+### Model evaluation
+
+Run `python -m evals` for the replay baseline or `bash evals/compare-models.sh` to compare the latest
+Sonnet and Sol available to your API keys. The [evaluation guide](evals/README.md) covers single-model
+runs, pinned versions, and the independent API checks used for all three scenarios.
 
 ## Repository layout
 
@@ -122,6 +134,7 @@ docs/           ARCHITECTURE · SCENARIOS · ENGINEERING_SUMMARY · RISKS · adr
 - [Engineering summary](docs/ENGINEERING_SUMMARY.md): plan, artifacts, traceability, testing, trade-offs, assumptions, limitations
 - [Risk register](docs/RISKS.md) · [ADR 0001: why a custom engine](docs/adr/0001-orchestration-engine.md) · [LangGraph comparison](docs/LANGGRAPH_COMPARISON.md)
 - [Brief (paraphrased)](docs/BRIEF.md) · [OpenAPI contract](docs/openapi.json)
+- [Coding standard](docs/CODING_STANDARD.md): documentation, typing, errors, tests; `make lint` enforces the docstring rules and `make docs` builds the API reference
 
 ## Optional hosted demo (Render)
 

@@ -12,6 +12,19 @@ from shortener.schemas import DailyClicks, LinkStats, ReferrerCount
 
 
 def link_stats(session: Session, link: Link, top_n: int = 5) -> LinkStats:
+    """Build click analytics for a link.
+
+    Clicks with no Referer are reported under "(direct)". The total comes from the link's
+    counter, while the daily series and referrers are computed from the click rows.
+
+    Args:
+        session: Database session.
+        link: The link to report on.
+        top_n: Maximum number of referrers to return.
+
+    Returns:
+        The totals, the clicks per day (oldest first) and the top referrers.
+    """
     day_col = func.date(Click.ts)
     daily_rows = session.execute(
         select(day_col, func.count())
@@ -39,6 +52,14 @@ def link_stats(session: Session, link: Link, top_n: int = 5) -> LinkStats:
 
 
 def _as_date(value: object) -> date:
+    """Coerce a database date value to a `date`.
+
+    Args:
+        value: A datetime, a date, or an ISO-8601 date string (SQLite returns strings).
+
+    Returns:
+        The calendar date.
+    """
     if isinstance(value, datetime):
         return value.date()
     if isinstance(value, date):

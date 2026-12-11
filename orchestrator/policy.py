@@ -21,6 +21,7 @@ from orchestrator.types import FileChange
 
 
 class Severity(StrEnum):
+    """Severity of a policy finding, which decides how the engine reacts to it."""
     BLOCK = "block"
     REQUIRE_APPROVAL = "require_approval"
     WARN = "warn"
@@ -28,12 +29,25 @@ class Severity(StrEnum):
 
 @dataclass(frozen=True)
 class Finding:
+    """One policy violation or observation about a proposed change.
+
+    Attributes:
+        rule: Identifier of the rule that fired, for example `protected-path`.
+        severity: How the engine must react.
+        path: Path of the file concerned, or `*` for the whole change set.
+        message: Human-readable explanation.
+    """
     rule: str
     severity: Severity
     path: str
     message: str
 
     def to_dict(self) -> dict:
+        """Convert the finding to a plain dict for the audit log and reports.
+
+        Returns:
+            The finding's fields, with the severity as its string value.
+        """
         return asdict(self)
 
 
@@ -60,6 +74,17 @@ DANGEROUS_CODE = {
 
 @dataclass(frozen=True)
 class PolicyConfig:
+    """Tunable limits and path rules for the policy engine.
+
+    Attributes:
+        protected_paths: Glob patterns agents may never modify.
+        approval_paths: Glob patterns whose changes need human approval.
+        max_files: Number of changed files above which approval is required.
+        max_changed_lines: Number of written lines above which approval is required.
+        local_packages: Top-level packages that may be imported without being allowlisted.
+        dependency_allowlist: Third-party packages agent code may import.
+        extra: Free-form extension settings, unused by the built-in rules.
+    """
     protected_paths: tuple[str, ...] = (
         ".git/*", ".github/*", "orchestrator/*", "agents/*", ".env*", "*.pem", "*.key",
     )
@@ -76,6 +101,14 @@ class PolicyConfig:
 
 
 class PolicyEngine:
+    """Check proposed file changes against the security and change-control rules.
+
+    Args:
+        config: Rules to apply. The defaults of `PolicyConfig` are used when omitted.
+
+    Attributes:
+        config: The active rules.
+    """
     def __init__(self, config: PolicyConfig | None = None) -> None:
         self.config = config or PolicyConfig()
         self._stdlib = frozenset(sys.stdlib_module_names)
@@ -83,6 +116,18 @@ class PolicyEngine:
     def check_changes(
         self, changes: list[FileChange], allowed_paths: tuple[str, ...] = ()
     ) -> list[Finding]:
+        """Check a proposed set of changes before any of them is written to disk.
+
+        Applies path safety, protected and approval path rules, stage scope, test-deletion, content
+        scans and overall change-size limits. Nothing is modified.
+
+        Args:
+            changes: The changes an agent proposed.
+            allowed_paths: Path prefixes the stage may change. Empty means no scope restriction.
+
+        Returns:
+            All findings, in the order discovered. Empty when the change is clean.
+        """
         findings: list[Finding] = []
         total_lines = 0
         for ch in changes:
@@ -117,6 +162,17 @@ class PolicyEngine:
         return findings
 
     def scan_content(self, path: str, content: str) -> list[Finding]:
+        """Scan file content for credentials and, in Python files, dangerous code and imports.
+
+        Dangerous constructs are warnings in tests and blocking elsewhere.
+
+        Args:
+            path: Path of the file, used for reporting and to select Python checks.
+            content: Full text of the file.
+
+        Returns:
+            The findings for this file.
+        """
         findings: list[Finding] = []
         for rule, pattern in SECRET_PATTERNS.items():
             if pattern.search(content):
@@ -132,6 +188,16 @@ class PolicyEngine:
         return findings
 
     def _check_imports(self, path: str, content: str) -> list[Finding]:
+        """Flag imports of packages that are neither stdlib, local nor allowlisted.
+
+        Args:
+            path: Path of the Python file, used for reporting.
+            content: Source text to parse.
+
+        Returns:
+            One blocking finding per disallowed top-level package. Empty if the source does not
+            parse, because the compile gate reports syntax errors.
+        """
         try:
             tree = ast.parse(content)
         except SyntaxError:
@@ -151,4 +217,12 @@ class PolicyEngine:
 
 
 def summarise(findings: list[Finding]) -> str:
+    """Format findings as one line each, for feedback to an agent or a report.
+
+    Args:
+        findings: Findings to format.
+
+    Returns:
+        Newline-separated lines of the form `[severity] rule path: message`.
+    """
     return "\n".join(f"[{f.severity}] {f.rule} {f.path}: {f.message}" for f in findings)

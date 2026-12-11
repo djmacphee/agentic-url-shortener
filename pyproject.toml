@@ -22,6 +22,8 @@ dev = [
     "pytest-cov>=5",
     "httpx>=0.27",
     "ruff>=0.4",
+    "pydoclint>=0.5",
+    "pdoc>=14",
     "mypy>=1.10",
 ]
 anthropic = ["anthropic>=0.40"]
@@ -45,11 +47,17 @@ target-version = "py311"
 extend-exclude = ["scenarios/baselines", "scenarios/recorded"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "S", "SIM"]
-ignore = ["S101"]  # assert is fine in tests
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "D"]
+ignore = [
+    "S101",  # assert is fine in tests
+    "D107",  # __init__ arguments are documented in the class docstring (docs/CODING_STANDARD.md 1.4)
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S"]
+"tests/**" = ["S", "D417"]  # tests: one-line docstrings, no Args section
 "orchestrator/gitops.py" = ["S603", "S607"]  # git subprocess with fixed argv, no shell
 "orchestrator/runners.py" = ["S603"]
 "orchestrator/builtins.py" = ["S603"]  # gh with fixed argv, no shell
@@ -60,3 +68,15 @@ ignore = ["S101"]  # assert is fine in tests
 python_version = "3.11"
 ignore_missing_imports = true
 exclude = ["scenarios/"]
+
+[tool.pydoclint]
+# Checks that Args / Returns / Yields / Raises sections agree with each signature.
+# See docs/CODING_STANDARD.md section 1.3.
+style = "google"
+arg-type-hints-in-docstring = false
+check-return-types = false
+check-yield-types = false
+skip-checking-short-docstrings = false
+check-class-attributes = false
+# evals/service_contract.py is a pytest module, so it follows the test rules (1.6).
+exclude = '\.git|\.venv|tests/|scenarios/|build/|evals/service_contract\.py'

@@ -73,11 +73,35 @@ CREATE TABLE IF NOT EXISTS run_events (
 
 
 def _now() -> str:
+    """Return the current UTC time as an ISO 8601 string.
+
+    Returns:
+        The timestamp, such as "2026-01-01T12:00:00+00:00".
+    """
     return datetime.now(UTC).isoformat()
 
 
 @dataclass
 class StageRecord:
+    """The persisted state of one stage of one run, as stored in the stages table.
+
+    Attributes:
+        stage_id: Stage identifier.
+        status: Current lifecycle status.
+        attempts: Total handler attempts made, across invocations.
+        invocations: Number of times a handler has been invoked for the stage.
+        rework_count: Number of rework round trips used so far.
+        input_hash: Hash of the stage's inputs when it last ran. None if it has not run.
+        output: The stage's output dict, if any.
+        output_hash: Hash of the output and changes, used to detect upstream changes.
+        changes: File changes the stage produced, for mutating stages.
+        commit_sha: Workspace commit that holds the changes, if committed.
+        feedback: Feedback from a failed gate or rework, passed to the next attempt.
+        error: The last error message, if any.
+        started_at: ISO timestamp of the latest start, if any.
+        finished_at: ISO timestamp of the latest finish, if any.
+    """
+
     stage_id: str
     status: StageStatus
     attempts: int = 0
@@ -96,6 +120,20 @@ class StageRecord:
 
 @dataclass
 class RunRecord:
+    """The persisted state of one run, as stored in the runs table.
+
+    Attributes:
+        run_id: Run identifier.
+        scenario: Id of the scenario the run executes.
+        requirement: The requirement text, including any amendments.
+        status: Current run status.
+        workspace: Path of the run's workspace directory.
+        base_sha: Commit the workspace started from, once known.
+        config: Free-form run configuration, such as branch, provider and approval mode.
+        created_at: ISO timestamp of creation.
+        updated_at: ISO timestamp of the last update.
+    """
+
     run_id: str
     scenario: str
     requirement: str
@@ -108,6 +146,16 @@ class RunRecord:
 
 
 class StateStore:
+    """SQLite-backed store for runs, stages, human decisions and run events.
+
+    Every write is a single immediate transaction, and access is serialised by a re-entrant
+    lock, so the store can be shared between threads.
+
+    Args:
+        db_path: Path of the database file. Parent directories and the schema are created
+            if missing, and the database is switched to WAL mode.
+    """
+
     def __init__(self, db_path: Path) -> None:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
@@ -118,6 +166,16 @@ class StateStore:
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
+        """Run a block inside one write transaction while holding the store lock.
+
+        Commits when the block finishes and rolls back if it raises.
+
+        Yields:
+            The database connection to execute statements on.
+
+        Raises:
+            BaseException: Whatever the block raised, re-raised after the rollback.
+        """
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
@@ -128,6 +186,7 @@ class StateStore:
                 raise
 
     def close(self) -> None:
+        """Close the database connection."""
         self._conn.close()
 
     # --- runs -------------------------------------------------------------------------------
@@ -135,6 +194,18 @@ class StateStore:
         self, run_id: str, scenario: str, requirement: str, workspace: str,
         config: dict[str, Any], stage_ids: list[str],
     ) -> None:
+        """Insert a new run with the status RUNNING and one PENDING row per stage.
+
+        Writes to the database in a single transaction.
+
+        Args:
+            run_id: Unique run identifier.
+            scenario: Id of the scenario being run.
+            requirement: The requirement text.
+            workspace: Path of the run's workspace directory.
+            config: Run configuration, stored as JSON.
+            stage_ids: Ids of the stages to create.
+        """
         now = _now()
         with self._tx() as c:
             c.execute(
@@ -148,6 +219,17 @@ class StateStore:
             )
 
     def get_run(self, run_id: str) -> RunRecord:
+        """Load a run.
+
+        Args:
+            run_id: The run identifier.
+
+        Returns:
+            The run record.
+
+        Raises:
+            KeyError: No run has that id.
+        """
         with self._lock:
             row = self._conn.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
         if row is None:
@@ -160,12 +242,26 @@ class StateStore:
         )
 
     def list_runs(self) -> list[RunRecord]:
+        """List every run, newest first.
+
+        Returns:
+            The run records ordered by creation time, descending.
+        """
         with self._lock:
             ids = [r[0] for r in self._conn.execute(
                 "SELECT run_id FROM runs ORDER BY created_at DESC")]
         return [self.get_run(i) for i in ids]
 
     def update_run(self, run_id: str, **fields: Any) -> None:
+        """Update columns of a run and refresh its updated_at timestamp.
+
+        Writes to the database in a single transaction. Column names are not validated, so
+        callers must pass only keys of the runs table.
+
+        Args:
+            run_id: The run identifier.
+            **fields: Column values to set. A config dict is stored as JSON.
+        """
         if "config" in fields:
             fields["config"] = json.dumps(fields["config"])
         fields["updated_at"] = _now()
@@ -175,6 +271,18 @@ class StateStore:
 
     # --- stages -----------------------------------------------------------------------------
     def stage(self, run_id: str, stage_id: str) -> StageRecord:
+        """Load one stage of a run.
+
+        Args:
+            run_id: The run identifier.
+            stage_id: The stage identifier.
+
+        Returns:
+            The stage record.
+
+        Raises:
+            KeyError: The run has no such stage.
+        """
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM stages WHERE run_id=? AND stage_id=?", (run_id, stage_id)
@@ -184,14 +292,41 @@ class StateStore:
         return self._row_to_stage(row)
 
     def stages(self, run_id: str) -> dict[str, StageRecord]:
+        """Load every stage of a run.
+
+        Args:
+            run_id: The run identifier.
+
+        Returns:
+            Stage records by stage id.
+        """
         with self._lock:
             rows = self._conn.execute("SELECT * FROM stages WHERE run_id=?", (run_id,)).fetchall()
         return {r["stage_id"]: self._row_to_stage(r) for r in rows}
 
     def statuses(self, run_id: str) -> dict[str, StageStatus]:
+        """Load the status of every stage of a run.
+
+        Args:
+            run_id: The run identifier.
+
+        Returns:
+            Stage statuses by stage id.
+        """
         return {sid: rec.status for sid, rec in self.stages(run_id).items()}
 
     def update_stage(self, run_id: str, stage_id: str, **fields: Any) -> None:
+        """Update columns of a stage.
+
+        Writes to the database in a single transaction. Column names are not validated, so
+        callers must pass only keys of the stages table.
+
+        Args:
+            run_id: The run identifier.
+            stage_id: The stage identifier.
+            **fields: Column values to set. An output dict and a list of file changes are
+                stored as JSON.
+        """
         if "output" in fields and fields["output"] is not None:
             fields["output"] = json.dumps(fields["output"])
         if "changes" in fields and fields["changes"] is not None:
@@ -205,6 +340,14 @@ class StateStore:
 
     @staticmethod
     def _row_to_stage(row: sqlite3.Row) -> StageRecord:
+        """Convert a stages table row to a stage record.
+
+        Args:
+            row: A row from the stages table.
+
+        Returns:
+            The record, with JSON columns decoded.
+        """
         return StageRecord(
             stage_id=row["stage_id"], status=StageStatus(row["status"]),
             attempts=row["attempts"], invocations=row["invocations"],
@@ -223,6 +366,20 @@ class StateStore:
         self, run_id: str, stage_id: str, input_hash: str, kind: str,
         payload: dict[str, Any], actor: str, reason: str | None = None,
     ) -> None:
+        """Store a human decision against a stage's input hash.
+
+        Writes to the database in a single transaction. Earlier decisions are kept, and the
+        newest one wins when read back.
+
+        Args:
+            run_id: The run identifier.
+            stage_id: The stage the decision is for.
+            input_hash: Input hash of the stage version the decision applies to.
+            kind: The decision kind: approval, policy_approval or input.
+            payload: The decision body, such as {"approved": bool} or {"answers": {...}}.
+            actor: Who decided.
+            reason: Optional justification.
+        """
         with self._tx() as c:
             c.execute(
                 "INSERT INTO human_decisions (run_id, stage_id, input_hash, kind, payload, actor,"
@@ -233,6 +390,18 @@ class StateStore:
     def latest_decision(
         self, run_id: str, stage_id: str, input_hash: str, kind: str
     ) -> dict[str, Any] | None:
+        """Find the newest decision recorded for a stage version.
+
+        Args:
+            run_id: The run identifier.
+            stage_id: The stage identifier.
+            input_hash: Input hash of the stage version. Decisions for other versions are
+                ignored.
+            kind: The decision kind to look for.
+
+        Returns:
+            A dict with payload, actor, reason and created_at, or None if there is none.
+        """
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM human_decisions WHERE run_id=? AND stage_id=? AND input_hash=?"
@@ -245,7 +414,15 @@ class StateStore:
                 "reason": row["reason"], "created_at": row["created_at"]}
 
     def latest_answers(self, run_id: str, stage_id: str) -> dict[str, Any] | None:
-        """Most recent clarification answers for a stage, regardless of input hash."""
+        """Return the most recent clarification answers for a stage, regardless of input hash.
+
+        Args:
+            run_id: The run identifier.
+            stage_id: The stage identifier.
+
+        Returns:
+            The decoded payload of the newest input decision, or None if there is none.
+        """
         with self._lock:
             row = self._conn.execute(
                 "SELECT payload FROM human_decisions WHERE run_id=? AND stage_id=? AND kind='input'"
@@ -255,6 +432,16 @@ class StateStore:
 
     # --- run events (requirement amendments) ------------------------------------------------
     def add_event(self, run_id: str, kind: str, payload: dict[str, Any], actor: str) -> None:
+        """Queue an event for the run, to be applied by the engine on its next loop.
+
+        Writes to the database in a single transaction.
+
+        Args:
+            run_id: The run identifier.
+            kind: The event kind, such as "amend_requirement".
+            payload: The event body.
+            actor: Who raised the event.
+        """
         with self._tx() as c:
             c.execute(
                 "INSERT INTO run_events (run_id, kind, payload, actor, created_at)"
@@ -262,6 +449,14 @@ class StateStore:
             )
 
     def pending_events(self, run_id: str) -> list[dict[str, Any]]:
+        """List the events of a run that have not been applied yet.
+
+        Args:
+            run_id: The run identifier.
+
+        Returns:
+            Dicts with id, kind, payload and actor, oldest first.
+        """
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM run_events WHERE run_id=? AND applied=0 ORDER BY id", (run_id,)
@@ -270,5 +465,12 @@ class StateStore:
                  "actor": r["actor"]} for r in rows]
 
     def mark_event_applied(self, event_id: int) -> None:
+        """Mark an event as applied so that it is not returned again.
+
+        Writes to the database in a single transaction.
+
+        Args:
+            event_id: The row id of the event.
+        """
         with self._tx() as c:
             c.execute("UPDATE run_events SET applied=1 WHERE id=?", (event_id,))

@@ -20,6 +20,23 @@ class UnsafeURLError(ValueError):
 def validate_target_url(
     url: str, *, max_length: int = 2048, blocked_hosts: frozenset[str] = frozenset()
 ) -> str:
+    """Check that a URL is safe to redirect to and return it trimmed.
+
+    Only http(s) URLs with a host are accepted. URLs with embedded credentials, blocked or
+    internal hostnames, and non-public IP literals are rejected. No network request is made.
+
+    Args:
+        url: The candidate target URL. Surrounding whitespace is stripped.
+        max_length: Longest accepted URL, in characters.
+        blocked_hosts: Hostnames that are always refused.
+
+    Returns:
+        The validated URL with surrounding whitespace removed.
+
+    Raises:
+        UnsafeURLError: The URL is empty, too long, malformed, not http(s), has no host,
+            carries credentials, or points at a blocked or non-public address.
+    """
     url = url.strip()
     if not url or len(url) > max_length:
         raise UnsafeURLError("URL is empty or too long")

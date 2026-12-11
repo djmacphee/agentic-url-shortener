@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from orchestrator import gitops
 from orchestrator.audit import AuditLog, verify
 from orchestrator.codebase import blast_radius, build_index
 from orchestrator.gitops import UnsafePathError, Workspace, safe_relpath
@@ -20,6 +22,7 @@ from orchestrator.types import FileChange, StageStatus
 
 
 def test_graph_rejects_cycles_unknown_deps_and_bad_rework() -> None:
+    """Graph construction rejects cycles, unknown dependencies and downstream rework targets."""
     with pytest.raises(GraphError, match="cycle"):
         Graph([Stage("a", "h", deps=("b",)), Stage("b", "h", deps=("a",))])
     with pytest.raises(GraphError, match="unknown"):
@@ -32,6 +35,7 @@ def test_graph_rejects_cycles_unknown_deps_and_bad_rework() -> None:
 
 
 def test_ready_set_respects_dependencies_and_skips() -> None:
+    """A stage is ready only once every dependency has succeeded or been skipped."""
     g = Graph([Stage("a", "h"), Stage("b", "h"), Stage("c", "h", deps=("a", "b"))])
     assert g.ready({}) == ["a", "b"]
     assert g.ready({"a": StageStatus.SUCCEEDED, "b": StageStatus.RUNNING}) == []
@@ -39,6 +43,7 @@ def test_ready_set_respects_dependencies_and_skips() -> None:
 
 
 def test_sdlc_graph_shape() -> None:
+    """The SDLC graph fans out from its roots, loops verify back to implement and ends at merge."""
     g = build_sdlc_graph()
     groups = g.parallel_groups()
     assert set(groups[0]) == {"requirements", "codebase_index"}
@@ -52,6 +57,7 @@ def test_sdlc_graph_shape() -> None:
 
 
 def test_audit_chain_detects_tampering(tmp_path: Path) -> None:
+    """Editing or deleting an audit entry breaks hash-chain verification."""
     log = AuditLog(tmp_path / "a.jsonl", "run1")
     for i in range(5):
         log.append("evt", stage=f"s{i}", n=i)
@@ -71,6 +77,7 @@ def test_audit_chain_detects_tampering(tmp_path: Path) -> None:
 
 
 def test_audit_log_resumes_chain_across_instances(tmp_path: Path) -> None:
+    """A new AuditLog on the same file continues the existing hash chain."""
     AuditLog(tmp_path / "a.jsonl", "r").append("one")
     AuditLog(tmp_path / "a.jsonl", "r").append("two")
     res = verify(tmp_path / "a.jsonl")
@@ -81,10 +88,12 @@ def test_audit_log_resumes_chain_across_instances(tmp_path: Path) -> None:
 
 
 def _rules(findings, severity=None) -> set[str]:
+    """Return the set of rule names in the findings, optionally only those of one severity."""
     return {f.rule for f in findings if severity is None or f.severity == severity}
 
 
 def test_policy_blocks_secrets_dangerous_code_and_unknown_deps() -> None:
+    """Policy blocks hardcoded secrets, dangerous calls and unlisted dependencies."""
     p = PolicyEngine()
     code = ('import requests\nAPI_KEY = "sk-ant-abcdefghijklmnopqrstuvwxyz"\n'
             'eval(x)\nhttpx.get(u, verify=False)\n')
@@ -95,6 +104,7 @@ def test_policy_blocks_secrets_dangerous_code_and_unknown_deps() -> None:
 
 
 def test_policy_scope_protected_paths_and_traversal() -> None:
+    """Policy blocks protected paths, out-of-scope writes and path traversal."""
     p = PolicyEngine()
     f = p.check_changes(
         [FileChange(path="orchestrator/engine.py", content=""),
@@ -106,6 +116,7 @@ def test_policy_scope_protected_paths_and_traversal() -> None:
 
 
 def test_policy_escalates_config_changes_and_test_deletion() -> None:
+    """Config changes and test deletions need approval but are not blocked."""
     p = PolicyEngine()
     f = p.check_changes([FileChange(path="shortener/config.py", content="X = 1\n"),
                          FileChange(path="tests/test_a.py", action="delete")])
@@ -114,6 +125,7 @@ def test_policy_escalates_config_changes_and_test_deletion() -> None:
 
 
 def test_policy_allows_reference_code() -> None:
+    """The reference implementation passes policy without any blocking finding."""
     from orchestrator.scenarios import reference_files
 
     files = [FileChange(path=p, content=c) for p, c in reference_files().items()]
@@ -124,6 +136,7 @@ def test_policy_allows_reference_code() -> None:
 
 
 def test_index_finds_routes_models_and_blast_radius() -> None:
+    """The codebase index finds routes and models and computes the import blast radius."""
     from orchestrator.scenarios import reference_files
 
     idx = build_index(reference_files())
@@ -138,13 +151,31 @@ def test_index_finds_routes_models_and_blast_radius() -> None:
 # --- gitops -----------------------------------------------------------------------------------
 
 
+def test_windows_git_restores_empty_config_values(tmp_path: Path, monkeypatch) -> None:
+    """On Windows the git wrapper keeps config values that are empty strings."""
+    env = {
+        **gitops.os.environ,
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "evaltest.empty",
+        "GIT_CONFIG_KEY_1": "evaltest.explicit",
+        "GIT_CONFIG_VALUE_1": "kept",
+    }
+    env.pop("GIT_CONFIG_VALUE_0", None)
+    monkeypatch.setattr(gitops, "os", SimpleNamespace(name="nt", environ=env))
+
+    assert gitops._git(tmp_path, "config", "--get", "evaltest.empty") == ""
+    assert gitops._git(tmp_path, "config", "--get", "evaltest.explicit") == "kept"
+
+
 @pytest.mark.parametrize("bad", ["/abs", "../x", "a/../../b", "a\\b", ".git/config", "C:/x", ""])
 def test_safe_relpath_rejects(bad: str) -> None:
+    """Absolute, parent-relative, backslash, .git and empty paths are rejected."""
     with pytest.raises(UnsafePathError):
         safe_relpath(bad)
 
 
 def test_workspace_snapshot_and_rollback(tmp_path: Path) -> None:
+    """A workspace commits changes, resets hard to an earlier commit and merges to base."""
     ws = Workspace.create_fresh(tmp_path / "ws", "agent/t", {"a.txt": "one\n"})
     base = ws.head()
     ws.apply([FileChange(path="a.txt", content="two\n"), FileChange(path="d/b.txt", content="b")])
@@ -161,7 +192,9 @@ def test_workspace_snapshot_and_rollback(tmp_path: Path) -> None:
 
 
 def test_metrics_mttr_retries_and_human_wait() -> None:
+    """Run metrics derive retries, MTTR, success rate and latencies from the audit entries."""
     def e(ts: int, event: str, stage: str | None = None, **data):
+        """Build one audit entry dict with a timestamp, event, stage and extra data."""
         return {"ts": f"2026-01-01T00:00:{ts:02d}+00:00", "event": event, "stage": stage,
                 "data": data}
 

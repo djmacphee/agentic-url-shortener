@@ -1,6 +1,6 @@
 """Generate the replay fixtures in scenarios/recorded/ (the model responses replay mode returns).
 
-    python scripts/build_fixtures.py
+python scripts/build_fixtures.py
 
 How the fixtures are produced: they are *curated*, not captured from a live model. Code-bearing
 responses are derived from the reference implementation in shortener/ (plus scripted edits for the
@@ -33,6 +33,16 @@ from orchestrator.scenarios import RECORDED_DIR, build_baseline, reference_files
 
 
 def write(scenario: str, stage: str, name: str, model: Any) -> None:
+    """Write one recorded model response as a JSON fixture.
+
+    Creates directories as needed and overwrites any existing file under RECORDED_DIR.
+
+    Args:
+        scenario: Scenario directory name.
+        stage: Stage directory name.
+        name: File stem: an invocation number or "default".
+        model: Pydantic model holding the response.
+    """
     path = RECORDED_DIR / scenario / stage / f"{name}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     data = model.model_dump(mode="json")
@@ -40,11 +50,31 @@ def write(scenario: str, stage: str, name: str, model: Any) -> None:
 
 
 def edit(source: str, old: str, new: str) -> str:
+    """Replace one exact, unique occurrence of text in a source string.
+
+    An assertion fails if `old` is not found or occurs more than once.
+
+    Args:
+        source: Text to edit.
+        old: Anchor text; it must occur exactly once.
+        new: Replacement text.
+
+    Returns:
+        The edited text.
+    """
     assert source.count(old) == 1, f"edit anchor not unique/found: {old[:60]!r}"
     return source.replace(old, new)
 
 
 def changes(files: dict[str, str]) -> list[dict[str, str]]:
+    """Convert a mapping of files into the change-set entries stored in fixtures.
+
+    Args:
+        files: File contents keyed by repository path.
+
+    Returns:
+        "write" actions sorted by path.
+    """
     return [{"path": p, "action": "write", "content": c} for p, c in sorted(files.items())]
 
 
@@ -57,6 +87,10 @@ TESTS = {p: c for p, c in REF.items() if p.startswith("tests/")}
 # GREENFIELD
 # =====================================================================================
 def greenfield() -> None:
+    """Write the fixtures for the greenfield scenario (a service built from nothing).
+
+    Includes deliberately flawed attempts that exercise retry and guardrail recovery.
+    """
     s = "greenfield"
     write(s, "requirements", "default", RequirementSpec(
         summary="HTTP service that shortens URLs, redirects, and reports click analytics.",
@@ -165,6 +199,10 @@ def greenfield() -> None:
 # BROWNFIELD
 # =====================================================================================
 def brownfield() -> None:
+    """Write the fixtures for the brownfield scenario (a fix to an existing click counter).
+
+    Code responses are derived from the reference implementation with scripted edits.
+    """
     s = "brownfield"
     base = build_baseline("reference+click_counter_bug")
     links, models, routes, schemas = (base["shortener/services/links.py"],
@@ -376,6 +414,10 @@ click_count + 1`), so `total_clicks` matches the per-day breakdown. A regression
 # AMBIGUOUS
 # =====================================================================================
 def ambiguous() -> None:
+    """Write the fixtures for the ambiguous scenario (a vague request needing clarification).
+
+    Includes the human-clarified design and a mid-run security amendment.
+    """
     s = "ambiguous"
     ambiguities = [
         {"id": "A1", "question": "Safer for whom: visitors who click links, or the service and its owners?",
@@ -634,6 +676,11 @@ BLOCKED_DOMAINS=evil.example,phish.example
 
 
 def main() -> None:
+    """Regenerate every fixture.
+
+    Deletes the whole recorded-fixtures directory first, then rebuilds all three scenarios and
+    prints the number of files written.
+    """
     if RECORDED_DIR.exists():
         shutil.rmtree(RECORDED_DIR)
     greenfield()

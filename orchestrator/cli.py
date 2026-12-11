@@ -1,4 +1,6 @@
-"""Command-line interface.
+"""Command-line interface for the orchestrator.
+
+Every command is a subcommand of `python -m orchestrator`, for example:
 
     python -m orchestrator run greenfield                    # replay mode, scripted approvals
     python -m orchestrator run brownfield --approval deferred
@@ -33,10 +35,21 @@ ICONS = {
 
 
 def _state() -> StateStore:
+    """Open the state store in the runs root.
+
+    Returns:
+        A store on orchestrator.db. Creates the file and directories if missing.
+    """
     return StateStore(runs_root() / "orchestrator.db")
 
 
 def _print_status(state: StateStore, run_id: str) -> None:
+    """Print a run's status and one line per stage, with hints for waiting stages.
+
+    Args:
+        state: The state store to read from.
+        run_id: The run to describe.
+    """
     run = state.get_run(run_id)
     print(f"\nRun {run_id}  [{run.status}]  scenario={run.scenario}")
     print(f"Workspace: {run.workspace}  (branch {run.config['branch']})")
@@ -58,6 +71,11 @@ def _print_status(state: StateStore, run_id: str) -> None:
 
 
 def _print_metrics(run_id: str) -> None:
+    """Print the reliability metrics computed from a run's audit log.
+
+    Args:
+        run_id: The run whose audit.jsonl is read.
+    """
     m = run_metrics(read_entries(runs_root() / run_id / "audit.jsonl"))
     keys = ["status", "first_pass_success_rate", "retries", "rollbacks", "fallbacks", "reworks",
             "replanned_stages", "policy_escalations", "mttr_seconds", "e2e_latency_seconds",
@@ -66,6 +84,19 @@ def _print_metrics(run_id: str) -> None:
 
 
 def _engine_for(run_id: str, args: argparse.Namespace):
+    """Build an engine for an existing run, reusing the provider and approval mode it recorded.
+
+    Command-line options override the recorded values. The temporary state store used to
+    look the run up is closed before the engine is built.
+
+    Args:
+        run_id: The run to resume.
+        args: Parsed arguments. Uses provider, approval and, if present, fallback_provider
+            and approver.
+
+    Returns:
+        The (engine, state) pair from build_engine.
+    """
     state = _state()
     run = state.get_run(run_id)
     scenario = load_scenario(run.scenario)
@@ -80,6 +111,18 @@ def _engine_for(run_id: str, args: argparse.Namespace):
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    """Start a new run of a scenario and execute it until it finishes or pauses.
+
+    Creates the run directory and workspace (a worktree of the target repository, or a fresh
+    baseline), records the run in the state store, then runs the engine. The engine commits to
+    the workspace and may call the configured model provider.
+
+    Args:
+        args: Parsed arguments for the "run" command.
+
+    Returns:
+        0 if the run succeeded or paused, 1 otherwise.
+    """
     scenario = load_scenario(args.scenario)
     options = {"open_pr": args.open_pr}
     engine, state = build_engine(
@@ -103,6 +146,16 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_resume(args: argparse.Namespace) -> int:
+    """Resume a paused or stopped run.
+
+    Removes the run's STOP file, then runs the engine again, which recovers in-flight stages.
+
+    Args:
+        args: Parsed arguments for the "resume" command.
+
+    Returns:
+        0 if the run succeeded or paused, 1 otherwise.
+    """
     engine, state = _engine_for(args.run_id, args)
     (runs_root() / args.run_id / "STOP").unlink(missing_ok=True)
     status = asyncio.run(engine.run(args.run_id))
@@ -112,6 +165,17 @@ def cmd_resume(args: argparse.Namespace) -> int:
 
 
 def cmd_approve(args: argparse.Namespace) -> int:
+    """Record a human approval or rejection for a stage that is waiting for one.
+
+    Writes a decision to the state store, keyed by the stage's current input hash. It does not
+    resume the run.
+
+    Args:
+        args: Parsed arguments for the "approve" command.
+
+    Returns:
+        0 if the decision was recorded, 2 if the stage is not awaiting approval.
+    """
     state = _state()
     rec = state.stage(args.run_id, args.stage)
     if rec.status != StageStatus.AWAITING_APPROVAL or not rec.input_hash:
@@ -126,6 +190,16 @@ def cmd_approve(args: argparse.Namespace) -> int:
 
 
 def cmd_clarify(args: argparse.Namespace) -> int:
+    """Record answers to the blocking ambiguities of the clarify stage.
+
+    Writes the answers to the state store. It does not resume the run.
+
+    Args:
+        args: Parsed arguments for the "clarify" command. Each answer has the form ID=TEXT.
+
+    Returns:
+        0 if the answers were recorded, 2 if the stage is not awaiting input.
+    """
     state = _state()
     rec = state.stage(args.run_id, "clarify")
     if rec.status != StageStatus.AWAITING_INPUT or not rec.input_hash:
@@ -139,12 +213,31 @@ def cmd_clarify(args: argparse.Namespace) -> int:
 
 
 def cmd_amend(args: argparse.Namespace) -> int:
+    """Queue an amendment to a run's requirement.
+
+    Adds an event to the state store. The engine applies it, and replans, when the run next
+    resumes.
+
+    Args:
+        args: Parsed arguments for the "amend" command.
+
+    Returns:
+        Always 0.
+    """
     _state().add_event(args.run_id, "amend_requirement", {"text": args.text}, f"human:{args.by}")
     print(f"Amendment queued; it is applied (and the plan re-planned) when {args.run_id} resumes.")
     return 0
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
+    """Request a safe stop of a run by writing its STOP file.
+
+    Args:
+        args: Parsed arguments for the "stop" command.
+
+    Returns:
+        Always 0.
+    """
     path = runs_root() / args.run_id / "STOP"
     path.write_text(args.reason or "stopped by operator", encoding="utf-8")
     print("Stop requested: the run halts at its next safe point. Resume with `orch resume`.")
@@ -152,12 +245,25 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    """Print a run's status and reliability metrics.
+
+    Args:
+        args: Parsed arguments for the "status" command.
+
+    Returns:
+        Always 0.
+    """
     _print_status(_state(), args.run_id)
     _print_metrics(args.run_id)
     return 0
 
 
 def cmd_list(_: argparse.Namespace) -> int:
+    """List all runs and the available scenarios. The parsed arguments are unused.
+
+    Returns:
+        Always 0.
+    """
     for run in _state().list_runs():
         print(f"{run.run_id:<36} {run.status:<10} {run.scenario}")
     print("\nScenarios: " + ", ".join(list_scenarios()))
@@ -165,6 +271,15 @@ def cmd_list(_: argparse.Namespace) -> int:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
+    """Print reliability metrics as JSON, for one run or aggregated over all runs.
+
+    Args:
+        args: Parsed arguments for the "report" command. Per-run detail is included in the
+            aggregate only when --json is set.
+
+    Returns:
+        Always 0.
+    """
     if args.run_id:
         data = run_metrics(read_entries(runs_root() / args.run_id / "audit.jsonl"))
     else:
@@ -176,6 +291,14 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_audit(args: argparse.Namespace) -> int:
+    """Show the tail of a run's audit log, or verify its hash chain.
+
+    Args:
+        args: Parsed arguments for the "audit" command.
+
+    Returns:
+        0 if the log was shown or the chain is valid, 3 if verification found a broken chain.
+    """
     path = runs_root() / args.run_id / "audit.jsonl"
     if args.verify:
         res = verify(path)
@@ -190,12 +313,29 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
 
 def cmd_graph(args: argparse.Namespace) -> int:
+    """Print the SDLC workflow as a Mermaid diagram.
+
+    Args:
+        args: Parsed arguments for the "graph" command. If a run id is given, stages are
+            coloured by that run's statuses.
+
+    Returns:
+        Always 0.
+    """
     statuses = _state().statuses(args.run_id) if args.run_id else None
     print(build_sdlc_graph().to_mermaid(statuses))
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Parse the command line and run the chosen command.
+
+    Args:
+        argv: Arguments to parse. Defaults to sys.argv.
+
+    Returns:
+        The command's exit code.
+    """
     p = argparse.ArgumentParser(prog="orch", description="Agentic SDLC orchestrator")
     sub = p.add_subparsers(dest="cmd", required=True)
 

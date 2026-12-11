@@ -4,7 +4,7 @@ PY = .venv/Scripts/python
 endif
 SCENARIO ?= greenfield
 
-.PHONY: setup test lint demo demo-all serve dashboard fixtures openapi clean
+.PHONY: setup test lint docs demo demo-all serve dashboard fixtures openapi clean
 
 setup:
 	python -m venv .venv
@@ -15,7 +15,12 @@ test:
 
 lint:
 	$(PY) -m ruff check .
+	$(PY) scripts/check_docstrings.py
+	$(PY) -m pydoclint --config pyproject.toml agents dashboard evals orchestrator scripts shortener
 	$(PY) -m mypy orchestrator agents shortener
+
+docs:
+	$(PY) -m pdoc --docformat google -o build/docs shortener orchestrator agents dashboard
 
 demo:
 	$(PY) -m orchestrator run $(SCENARIO)
@@ -39,4 +44,4 @@ openapi:
 	$(PY) scripts/export_openapi.py
 
 clean:
-	rm -rf .runs shortener.db .pytest_cache .coverage
+	rm -rf .runs shortener.db .pytest_cache .coverage build

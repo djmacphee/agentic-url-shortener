@@ -25,15 +25,19 @@ from orchestrator.types import (
 
 
 class Script:
-    """Handlers whose behaviour per invocation is scripted: "ok", "transient", "permanent",
-    or a callable(ctx) -> StageResult."""
+    """Handlers whose behaviour per invocation is scripted.
+
+    Each step is "ok", "transient", "permanent", or a callable(ctx) -> StageResult.
+    """
 
     def __init__(self, plan: dict[str, list]) -> None:
         self.plan = plan
         self.calls: dict[str, list[StageContext]] = defaultdict(list)
 
     def handler(self, name: str):
+        """Return the scripted handler registered under the given name."""
         def run(ctx: StageContext) -> StageResult:
+            """Record the call, then act out the next scripted step for this handler."""
             self.calls[name].append(ctx)
             steps = self.plan.get(name, ["ok"])
             step = steps[min(len(self.calls[name]), len(steps)) - 1]
@@ -49,6 +53,7 @@ class Script:
 
 def make_engine(tmp_path: Path, stages: list[Stage], script: Script, gateway=None,
                 **cfg) -> tuple[Engine, StateStore]:
+    """Build an engine for the stages and script, with run r1 created, plus its state store."""
     graph = Graph(stages)
     names = {s.handler for s in stages if s.kind != "human"} | {s.fallback for s in stages
                                                                  if s.fallback}
@@ -61,14 +66,17 @@ def make_engine(tmp_path: Path, stages: list[Stage], script: Script, gateway=Non
 
 
 def run(engine: Engine) -> RunStatus:
+    """Run the engine's run r1 to completion and return its final status."""
     return asyncio.run(engine.run("r1"))
 
 
 def events(tmp_path: Path) -> list[str]:
+    """Return the audit event names of run r1 in order."""
     return [e["event"] for e in read_entries(tmp_path / "r1" / "audit.jsonl")]
 
 
 def test_parallel_fanout_and_join(tmp_path: Path) -> None:
+    """Independent stages fan out in parallel and join before their dependant."""
     script = Script({})
     engine, state = make_engine(tmp_path, [
         Stage("a", "a"), Stage("b", "b"), Stage("c", "c", deps=("a", "b"))], script)
@@ -79,6 +87,7 @@ def test_parallel_fanout_and_join(tmp_path: Path) -> None:
 
 
 def test_transient_errors_retry_then_succeed(tmp_path: Path) -> None:
+    """Transient errors are retried until the stage succeeds within its attempt budget."""
     script = Script({"a": ["transient", "transient", "ok"]})
     engine, state = make_engine(tmp_path, [Stage("a", "a", retry=RetryPolicy(max_attempts=3))],
                                 script)
@@ -87,6 +96,7 @@ def test_transient_errors_retry_then_succeed(tmp_path: Path) -> None:
 
 
 def test_exhausted_retries_use_fallback(tmp_path: Path) -> None:
+    """A stage whose retries are exhausted runs its fallback handler and the run succeeds."""
     script = Script({"a": ["transient"] * 5})
     engine, state = make_engine(
         tmp_path, [Stage("a", "a", fallback="a_fallback", retry=RetryPolicy(max_attempts=2))],
@@ -97,6 +107,7 @@ def test_exhausted_retries_use_fallback(tmp_path: Path) -> None:
 
 
 def test_permanent_error_without_fallback_fails_run(tmp_path: Path) -> None:
+    """A permanent error without a fallback fails the run with no retry or downstream start."""
     script = Script({"a": ["permanent"]})
     engine, state = make_engine(tmp_path, [Stage("a", "a"), Stage("b", "b", deps=("a",))],
                                 script)
@@ -106,6 +117,7 @@ def test_permanent_error_without_fallback_fails_run(tmp_path: Path) -> None:
 
 
 def test_exit_gate_failure_rolls_back_and_feeds_back(tmp_path: Path) -> None:
+    """A failed exit gate rolls the workspace back and passes feedback to the next attempt."""
     bad = lambda ctx: StageResult(output={}, changes=[  # noqa: E731
         FileChange(path="src/a.py", content="def broken(:\n")])
     good = lambda ctx: StageResult(output={"saw_feedback": ctx.feedback is not None},  # noqa: E731
@@ -121,6 +133,7 @@ def test_exit_gate_failure_rolls_back_and_feeds_back(tmp_path: Path) -> None:
 
 
 def test_policy_block_prevents_write(tmp_path: Path) -> None:
+    """A policy-blocked change is never written to the workspace and fails the run."""
     leak = lambda ctx: StageResult(output={}, changes=[  # noqa: E731
         FileChange(path="src/a.py", content='password = "hunter2hunter2"\n')])
     script = Script({"impl": [leak]})
@@ -132,6 +145,7 @@ def test_policy_block_prevents_write(tmp_path: Path) -> None:
 
 
 def test_rework_loop_sends_feedback_upstream(tmp_path: Path) -> None:
+    """A failing check reworks its upstream stage with the failure summary as feedback."""
     verdicts = iter([False, True])
     check = lambda ctx: StageResult(output={"passed": next(verdicts), "summary": "1 failed"})  # noqa: E731
     impl = lambda ctx: StageResult(  # noqa: E731
@@ -150,6 +164,7 @@ def test_rework_loop_sends_feedback_upstream(tmp_path: Path) -> None:
 
 
 def test_rework_budget_exhaustion_fails(tmp_path: Path) -> None:
+    """The run fails once a stage's rework budget is used up."""
     check = lambda ctx: StageResult(output={"passed": False, "summary": "still failing"})  # noqa: E731
     script = Script({"check": [check]})
     engine, state = make_engine(tmp_path, [
@@ -163,6 +178,7 @@ def test_rework_budget_exhaustion_fails(tmp_path: Path) -> None:
 
 
 def test_deferred_approval_pauses_then_resumes_with_recorded_decision(tmp_path: Path) -> None:
+    """A deferred approval pauses the run and a recorded decision resumes it."""
     script = Script({})
     stages = [Stage("a", "a"), Stage("gate", "approval", deps=("a",), kind="human"),
               Stage("b", "b", deps=("gate",))]
@@ -179,6 +195,7 @@ def test_deferred_approval_pauses_then_resumes_with_recorded_decision(tmp_path: 
 
 
 def test_rejection_fails_run_and_blocks_downstream(tmp_path: Path) -> None:
+    """A rejected approval fails the run and downstream stages never run."""
     script = Script({})
     stages = [Stage("gate", "approval", kind="human"), Stage("b", "b", deps=("gate",))]
     engine, state = make_engine(tmp_path, stages, script,
@@ -188,7 +205,9 @@ def test_rejection_fails_run_and_blocks_downstream(tmp_path: Path) -> None:
 
 
 def test_safe_stop_and_resume(tmp_path: Path) -> None:
+    """A STOP file halts the run safely and resuming does not redo completed stages."""
     def stop_after(ctx: StageContext) -> StageResult:
+        """Request a safe stop by writing the STOP file, then succeed."""
         (ctx.run_dir / "STOP").write_text("operator")
         return StageResult(output={"summary": "a"})
 
@@ -203,6 +222,7 @@ def test_safe_stop_and_resume(tmp_path: Path) -> None:
 
 
 def test_failure_budget_trips_circuit_breaker(tmp_path: Path) -> None:
+    """Exceeding the failure budget stops the run even with retries left."""
     script = Script({"a": ["transient"] * 10})
     engine, state = make_engine(tmp_path, [Stage("a", "a", retry=RetryPolicy(max_attempts=10))],
                                 script, max_failures=3)
@@ -211,6 +231,7 @@ def test_failure_budget_trips_circuit_breaker(tmp_path: Path) -> None:
 
 
 def test_amendment_replans_only_affected_stages(tmp_path: Path) -> None:
+    """A requirement amendment re-runs only the stages it affects and their dependants."""
     script = Script({})
     stages = [Stage("req", "req", reads_requirement=True), Stage("index", "index"),
               Stage("design", "design", deps=("req", "index"))]
@@ -225,6 +246,7 @@ def test_amendment_replans_only_affected_stages(tmp_path: Path) -> None:
 
 
 def test_condition_false_skips_stage(tmp_path: Path) -> None:
+    """A stage whose condition is false is skipped and its dependants still run."""
     script = Script({})
     graph = [Stage("a", "a"), Stage("opt", "opt", deps=("a",), condition="never"),
              Stage("b", "b", deps=("opt",))]
@@ -237,6 +259,7 @@ def test_condition_false_skips_stage(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("missing", ["nope"])
 def test_engine_refuses_unregistered_handlers(tmp_path: Path, missing: str) -> None:
+    """The engine refuses to start when a stage names a handler that is not registered."""
     with pytest.raises(ValueError, match="no handler"):
         Engine(Graph([Stage("a", missing)]), {}, {}, StateStore(tmp_path / "s.db"),
                ScriptedGateway(), PolicyEngine(), EngineConfig(runs_root=tmp_path))

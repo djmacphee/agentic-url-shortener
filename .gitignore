@@ -8,6 +8,7 @@ __pycache__/
 .ruff_cache/
 .coverage
 htmlcov/
+build/
 
 # Runtime state (orchestrator runs, local databases)
 .runs/

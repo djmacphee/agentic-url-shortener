@@ -22,6 +22,14 @@ if TYPE_CHECKING:
 
 
 def has_blocking_ambiguities(ctx: StageContext) -> tuple[bool, str]:
+    """Decide whether the requirements contain blocking ambiguities.
+
+    Args:
+        ctx: Context supplying the requirements from upstream.
+
+    Returns:
+        A pair of whether the clarify stage should run and the reason.
+    """
     amb = ctx.upstream.get("requirements", {}).get("ambiguities", [])
     blocking = [a["id"] for a in amb if a.get("blocking")]
     return bool(blocking), (f"blocking ambiguities: {blocking}" if blocking
@@ -29,6 +37,14 @@ def has_blocking_ambiguities(ctx: StageContext) -> tuple[bool, str]:
 
 
 def has_schema_changes(ctx: StageContext) -> tuple[bool, str]:
+    """Decide whether the design contains database schema changes.
+
+    Args:
+        ctx: Context supplying the design from upstream.
+
+    Returns:
+        A pair of whether schema approval is needed and the reason.
+    """
     changes = ctx.upstream.get("design", {}).get("schema_changes", [])
     return bool(changes), (f"{len(changes)} schema change(s) need DBA/owner sign-off"
                            if changes else "no schema changes")
@@ -41,6 +57,11 @@ CONDITIONS: dict[str, Callable[[StageContext], tuple[bool, str]]] = {
 
 
 def build_sdlc_graph() -> Graph:
+    """Build the SDLC stage graph.
+
+    Returns:
+        The graph of stages from requirements through merge.
+    """
     llm_retry = RetryPolicy(max_attempts=3, backoff_base_s=0.5)
     return Graph([
         Stage("requirements", "requirements_agent", reads_requirement=True,
