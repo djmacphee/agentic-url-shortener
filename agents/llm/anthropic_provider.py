@@ -19,6 +19,21 @@ DEFAULT_MODEL = "claude-opus-5-5"
 
 
 class AnthropicProvider:
+    """Claude provider using the Anthropic SDK's structured-output `messages.parse`.
+
+    Each `complete` call makes a network request to the Anthropic API. Requires the optional
+    `anthropic` package and credentials in the environment.
+
+    Args:
+        model: Model id. Defaults to ORCH_ANTHROPIC_MODEL, then DEFAULT_MODEL.
+        max_tokens: Output token limit per request.
+
+    Attributes:
+        name: Provider name, "anthropic".
+        client: The configured Anthropic SDK client.
+        model: The model id in use.
+        max_tokens: Output token limit per request.
+    """
     name = "anthropic"
 
     def __init__(self, model: str | None = None, max_tokens: int = 32000) -> None:
@@ -30,6 +45,20 @@ class AnthropicProvider:
         self.max_tokens = max_tokens
 
     def complete(self, request: LLMRequest, schema: type[T]) -> T:
+        """Request a completion constrained to the schema.
+
+        Args:
+            request: The system and user prompts.
+            schema: Pydantic model the response must match.
+
+        Returns:
+            The validated instance of `schema`.
+
+        Raises:
+            TransientError: Rate limit, timeout, connection error or a 5xx response.
+            PermanentError: Any other API error status, or the model declined the request.
+            GateFailure: The output was truncated at max_tokens or could not be parsed.
+        """
         a = self._anthropic
         try:
             response = self.client.messages.parse(

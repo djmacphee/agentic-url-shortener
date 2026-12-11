@@ -36,6 +36,10 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - name: Lint
         run: ruff check .
+      - name: Docstrings (coverage and sections, docs/CODING_STANDARD.md)
+        run: |
+          python scripts/check_docstrings.py
+          pydoclint --config pyproject.toml agents dashboard evals orchestrator scripts shortener
       - name: Type-check
         run: mypy orchestrator agents shortener
       - name: Tests (unit, integration, end-to-end scenarios in replay mode)

@@ -12,6 +12,7 @@ from tests.orchestrator.test_engine import Script, make_engine, run
 
 
 def test_dashboard_lists_and_renders_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dashboard lists runs, renders a run's audit view and answers 404 for unknown runs."""
     monkeypatch.setenv("ORCH_RUNS_DIR", str(tmp_path))
     engine, _ = make_engine(tmp_path, [Stage("a", "a"), Stage("b", "b", deps=("a",))], Script({}))
     run(engine)
@@ -27,6 +28,7 @@ def test_dashboard_lists_and_renders_runs(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 def test_repo_status_page_reports_branches() -> None:
+    """The repo status page renders the branch readiness table and the navigation menu."""
     from dashboard.app import app
 
     page = TestClient(app).get("/repo")
@@ -36,6 +38,7 @@ def test_repo_status_page_reports_branches() -> None:
 
 
 def test_architecture_and_docs_pages() -> None:
+    """Architecture and docs pages render, redirect from the index and 404 on unknown names."""
     from dashboard.app import app
 
     client = TestClient(app)

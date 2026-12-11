@@ -16,7 +16,24 @@ if TYPE_CHECKING:
 
 
 def make_builtin_handlers(policy: PolicyEngine) -> dict[str, Handler]:
+    """Build the stage handlers that need no AI model.
+
+    Args:
+        policy: Policy engine the security scan uses.
+
+    Returns:
+        Mapping of handler name to handler: `codebase_index`, `run_tests`, `security_scan`,
+        `docs_template` and `merge`.
+    """
     def codebase_index(ctx: StageContext) -> StageResult:
+        """Index the shortener package in the workspace.
+
+        Args:
+            ctx: Context of the running stage.
+
+        Returns:
+            The index plus a summary and a `greenfield` flag.
+        """
         files = ctx.workspace.read_files(("shortener/",))
         index = build_index(files)
         summary = (f"{len(index['modules'])} modules, {len(index['routes'])} routes, "
@@ -25,6 +42,14 @@ def make_builtin_handlers(policy: PolicyEngine) -> dict[str, Handler]:
                                    **index}, rationale=summary)
 
     def run_tests(ctx: StageContext) -> StageResult:
+        """Run the workspace test suite in a subprocess.
+
+        Args:
+            ctx: Context of the running stage.
+
+        Returns:
+            Whether the tests passed, a summary and the tail of the output.
+        """
         check = run_pytest(ctx.workspace.root, ctx.run_dir / "pytest.ini")
         return StageResult(
             output={"passed": check.passed, "summary": check.summary,
@@ -33,6 +58,14 @@ def make_builtin_handlers(policy: PolicyEngine) -> dict[str, Handler]:
         )
 
     def security_scan(ctx: StageContext) -> StageResult:
+        """Scan every file changed since the base branch with the policy engine.
+
+        Args:
+            ctx: Context of the running stage.
+
+        Returns:
+            The findings, the diff statistics and a summary.
+        """
         base = ctx.workspace.base_sha()
         changed = ctx.workspace.changed_files(base)
         findings = []
@@ -47,7 +80,16 @@ def make_builtin_handlers(policy: PolicyEngine) -> dict[str, Handler]:
         return StageResult(output=out, rationale=out["summary"])
 
     def docs_template(ctx: StageContext) -> StageResult:
-        """Fallback: deterministic docs generated from the design, used if the docs agent fails."""
+        """Generate fallback docs deterministically from the design.
+
+        Used when the docs agent fails. Proposes a change notes file under `docs/changes/`.
+
+        Args:
+            ctx: Context of the running stage.
+
+        Returns:
+            A result proposing the generated markdown file.
+        """
         design = ctx.upstream.get("design", {})
         lines = ["# Change notes (generated from design by fallback template)", "",
                  design.get("summary", ""), "", "## API changes"]
@@ -64,6 +106,21 @@ def make_builtin_handlers(policy: PolicyEngine) -> dict[str, Handler]:
         )
 
     def merge(ctx: StageContext) -> StageResult:
+        """Release the agent branch, either as a local merge or as a GitHub pull request.
+
+        With the `open_pr` option the branch is pushed and `gh pr create` is run. Otherwise it is
+        merged into the base branch with a merge commit.
+
+        Args:
+            ctx: Context of the running stage.
+
+        Returns:
+            The release mode and either the pull request URL or the merge commit.
+
+        Raises:
+            PermanentError: A pull request was requested but there is no remote or no `gh`,
+                or `gh pr create` fails.
+        """
         report = ctx.upstream.get("release_report", {}).get("markdown", "")
         approval = ctx.upstream.get("release_approval", {})
         if ctx.options.get("open_pr"):

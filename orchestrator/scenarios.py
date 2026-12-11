@@ -48,6 +48,19 @@ SEEDS: dict[str, list[tuple[str, str, str]]] = {
 
 @dataclass
 class Scenario:
+    """A demo or test scenario loaded from YAML.
+
+    Attributes:
+        id: Short identifier, also the YAML file stem.
+        title: Human-readable title.
+        kind: Category of work, for example greenfield or bugfix.
+        requirement: Requirement text given to the requirements stage.
+        baseline: Starting codebase spec, see the module docstring.
+        human_inputs: Scripted answers to human questions, keyed by question id.
+        events: Scripted stakeholder events such as requirement amendments.
+        faults: Faults injected into the LLM provider to exercise recovery.
+        demonstrates: Capabilities the scenario is meant to show.
+    """
     id: str
     title: str
     kind: str
@@ -60,6 +73,15 @@ class Scenario:
 
 
 def load_scenario(name_or_path: str) -> Scenario:
+    """Load a scenario from a YAML file or from the scenario directory.
+
+    Args:
+        name_or_path: Path to a YAML file, or a scenario name looked up as
+            `scenarios/<name>.yaml`.
+
+    Returns:
+        The scenario.
+    """
     path = Path(name_or_path)
     if not path.exists():
         path = SCENARIO_DIR / f"{name_or_path}.yaml"
@@ -68,10 +90,20 @@ def load_scenario(name_or_path: str) -> Scenario:
 
 
 def list_scenarios() -> list[str]:
+    """List the available scenario names.
+
+    Returns:
+        Sorted stems of the YAML files in the scenario directory.
+    """
     return sorted(p.stem for p in SCENARIO_DIR.glob("*.yaml"))
 
 
 def reference_files() -> dict[str, str]:
+    """Read the reference shortener and its tests from the repository.
+
+    Returns:
+        Mapping of relative POSIX path to source text, plus an empty `tests/__init__.py`.
+    """
     files: dict[str, str] = {}
     for root in ("shortener", "tests/shortener"):
         for p in sorted((REPO_ROOT / root).rglob("*.py")):
@@ -83,6 +115,17 @@ def reference_files() -> dict[str, str]:
 
 
 def build_baseline(spec: str) -> dict[str, str]:
+    """Build the starting file set for a baseline spec.
+
+    Args:
+        spec: `empty`, `reference` or `reference+<seed>`, where the seed names an entry in `SEEDS`.
+
+    Returns:
+        Mapping of relative path to content. Empty for the empty baseline.
+
+    Raises:
+        ValueError: The baseline is unknown, or a seed edit does not match exactly once.
+    """
     if spec == "empty":
         return {}
     base, _, seed = spec.partition("+")

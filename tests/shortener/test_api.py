@@ -11,10 +11,12 @@ from shortener.config import Settings
 
 
 def _create(client: TestClient, **body):
+    """POST /links for https://example.com/page, with extra JSON fields from `body`."""
     return client.post("/links", json={"url": "https://example.com/page", **body})
 
 
 def test_create_and_redirect(client: TestClient) -> None:
+    """Creating a link returns 201, and its code redirects with 302 and no-store."""
     r = _create(client)
     assert r.status_code == 201
     data = r.json()
@@ -28,24 +30,29 @@ def test_create_and_redirect(client: TestClient) -> None:
 
 
 def test_unknown_code_is_404(client: TestClient) -> None:
+    """Unknown codes answer 404 on both the redirect and stats endpoints."""
     assert client.get("/nope123").status_code == 404
     assert client.get("/links/nope123/stats").status_code == 404
 
 
 def test_custom_alias_and_conflict(client: TestClient) -> None:
+    """A custom alias is used as the code, and reusing it answers 409."""
     assert _create(client, custom_alias="my-link").json()["code"] == "my-link"
     assert _create(client, custom_alias="my-link").status_code == 409
 
 
 def test_reserved_alias_rejected(client: TestClient) -> None:
+    """A reserved alias such as healthz answers 409."""
     assert _create(client, custom_alias="healthz").status_code == 409
 
 
 def test_invalid_alias_pattern_rejected(client: TestClient) -> None:
+    """An alias that violates the allowed pattern answers 422."""
     assert _create(client, custom_alias="a b").status_code == 422
 
 
 def test_unsafe_targets_rejected(client: TestClient) -> None:
+    """Non-http, credentialed, loopback, private and blocked-host targets answer 400."""
     for bad in ["javascript:alert(1)", "http://127.0.0.1/admin", "http://10.0.0.5",
                 "ftp://example.com", "http://user:pw@example.com", "http://localhost:8000"]:
         r = client.post("/links", json={"url": bad})
@@ -53,6 +60,7 @@ def test_unsafe_targets_rejected(client: TestClient) -> None:
 
 
 def test_expired_link_returns_410(client: TestClient) -> None:
+    """A past expiry is refused with 400, and a link stops redirecting with 410 once expired."""
     past = (datetime.now(UTC) - timedelta(days=1)).isoformat()
     assert _create(client, expires_at=past).status_code == 400  # must be in the future
 
@@ -66,6 +74,7 @@ def test_expired_link_returns_410(client: TestClient) -> None:
 
 
 def test_idempotency_key_replays_same_link(client: TestClient) -> None:
+    """A repeated Idempotency-Key replays the first link, and a changed body answers 422."""
     h = {"Idempotency-Key": "abc-123"}
     first = client.post("/links", json={"url": "https://example.com"}, headers=h)
     second = client.post("/links", json={"url": "https://example.com"}, headers=h)
@@ -78,6 +87,7 @@ def test_idempotency_key_replays_same_link(client: TestClient) -> None:
 
 
 def test_stats_count_clicks_and_referrers(client: TestClient) -> None:
+    """Stats report total clicks, a daily series and referrers, with direct visits as (direct)."""
     code = _create(client).json()["code"]
     client.get(f"/{code}", headers={"Referer": "https://news.site"})
     client.get(f"/{code}", headers={"Referer": "https://news.site"})
@@ -91,6 +101,7 @@ def test_stats_count_clicks_and_referrers(client: TestClient) -> None:
 
 
 def test_stats_endpoint_does_not_count_as_click(client: TestClient) -> None:
+    """Reading a link or its stats does not add a click."""
     code = _create(client).json()["code"]
     client.get(f"/links/{code}")
     client.get(f"/links/{code}/stats")
@@ -98,6 +109,7 @@ def test_stats_endpoint_does_not_count_as_click(client: TestClient) -> None:
 
 
 def test_rate_limit_returns_429_with_retry_after() -> None:
+    """Requests over the rate limit answer 429 with a Retry-After header."""
     settings = Settings(database_url="sqlite://", rate_limit_per_minute=2)
     with TestClient(create_app(settings)) as c:
         assert _create(c).status_code == 201
@@ -108,11 +120,13 @@ def test_rate_limit_returns_429_with_retry_after() -> None:
 
 
 def test_health_and_readiness(client: TestClient) -> None:
+    """The health and readiness endpoints report ok and ready."""
     assert client.get("/healthz").json() == {"status": "ok"}
     assert client.get("/readyz").json() == {"status": "ready"}
 
 
 def test_openapi_contract_lists_core_paths(client: TestClient) -> None:
+    """The OpenAPI document lists every core path."""
     paths = client.get("/openapi.json").json()["paths"]
     for p in ["/links", "/links/{code}", "/links/{code}/stats", "/{code}", "/healthz", "/readyz"]:
         assert p in paths

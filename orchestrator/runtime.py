@@ -30,25 +30,54 @@ from orchestrator.state import StateStore
 
 
 def runs_root() -> Path:
+    """Return the directory that holds run state.
+
+    Returns:
+        The path in `ORCH_RUNS_DIR` if set, otherwise `.runs` in the repository root.
+    """
     return Path(os.environ.get("ORCH_RUNS_DIR", REPO_ROOT / ".runs"))
 
 
 def new_run_id(scenario: str) -> str:
+    """Create a run identifier from a scenario name and the current UTC time.
+
+    Args:
+        scenario: Scenario id.
+
+    Returns:
+        An id of the form `<scenario>-<YYYYMMDD-HHMMSS>`.
+    """
     return f"{scenario}-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}"
 
 
-def make_provider(name: str, fallback: str | None = None, record: bool = False) -> LLMProvider:
+def make_provider(
+    name: str, fallback: str | None = None, record: bool = False, *, model: str | None = None,
+) -> LLMProvider:
+    """Build an LLM provider, optionally recording and with a fallback.
+
+    Args:
+        name: `replay`, `anthropic` or `openai`.
+        fallback: Provider to use when the primary fails. Ignored if it equals `name`.
+        record: Wrap the provider so its responses are recorded under the recorded directory.
+        model: Model override for the live providers.
+
+    Returns:
+        The configured provider.
+
+    Raises:
+        ValueError: `name` is not a known provider.
+    """
     provider: LLMProvider
     if name == "replay":
         provider = ReplayProvider(RECORDED_DIR)
     elif name == "anthropic":
         from agents.llm.anthropic_provider import AnthropicProvider
 
-        provider = AnthropicProvider()
+        provider = AnthropicProvider(model=model)
     elif name == "openai":
         from agents.llm.openai_provider import OpenAIProvider
 
-        provider = OpenAIProvider()
+        provider = OpenAIProvider(model=model)
     else:
         raise ValueError(f"unknown provider {name!r}")
     if record:
@@ -59,6 +88,19 @@ def make_provider(name: str, fallback: str | None = None, record: bool = False) 
 
 
 def make_gateway(mode: str, scenario: Scenario, approver: str) -> HumanGateway:
+    """Build the human approval gateway for an approval mode.
+
+    Args:
+        mode: `auto` (scripted answers from the scenario), `interactive` or `deferred`.
+        scenario: Scenario supplying the scripted human inputs.
+        approver: Name recorded as the approver in interactive mode.
+
+    Returns:
+        The gateway.
+
+    Raises:
+        ValueError: `mode` is not a known approval mode.
+    """
     if mode == "auto":
         return ScriptedGateway(answers=scenario.human_inputs)
     if mode == "interactive":
@@ -72,6 +114,7 @@ def build_engine(
     scenario: Scenario,
     *,
     provider: str = "replay",
+    model: str | None = None,
     fallback_provider: str | None = None,
     record: bool = False,
     approval: str = "auto",
@@ -82,9 +125,31 @@ def build_engine(
     gateway: HumanGateway | None = None,
     inject_faults: bool = True,
 ) -> tuple[Engine, StateStore]:
+    """Build a fully wired engine for a scenario.
+
+    Opens the state database under the runs root and wires the built-in and agent handlers,
+    the policy engine and the approval gateway. No run is started.
+
+    Args:
+        scenario: Scenario to run.
+        provider: Name of the LLM provider.
+        model: Model override for live providers.
+        fallback_provider: Provider to fall back to on failure.
+        record: Record provider responses for later replay.
+        approval: Approval mode, see `make_gateway`.
+        approver: Approver name for interactive approvals.
+        root: Runs root. Defaults to `runs_root()`.
+        options: Engine options such as `open_pr`.
+        backoff_scale: Multiplier on retry backoff delays.
+        gateway: Gateway to use instead of one made from `approval`.
+        inject_faults: Apply the scenario's injected faults to the provider.
+
+    Returns:
+        The engine and its state store.
+    """
     root = root or runs_root()
     state = StateStore(root / "orchestrator.db")
-    llm = make_provider(provider, fallback_provider, record)
+    llm = make_provider(provider, fallback_provider, record, model=model)
     if inject_faults and scenario.faults:
         llm = FaultInjectingProvider(llm, scenario.faults)
     policy = PolicyEngine()

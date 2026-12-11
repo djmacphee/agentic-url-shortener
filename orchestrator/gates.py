@@ -20,7 +20,16 @@ GateFn = Callable[["StageContext", "StageResult | None"], tuple[bool, str]]
 
 
 def requirements_clear(ctx: StageContext, _: StageResult | None) -> tuple[bool, str]:
-    """Design may not start while blocking ambiguities are unanswered."""
+    """Check that every blocking ambiguity in the requirements has been answered.
+
+    Design may not start while blocking ambiguities are unanswered.
+
+    Args:
+        ctx: Context of the stage about to start.
+
+    Returns:
+        A pair of whether the gate passed and a detail message.
+    """
     spec = ctx.upstream.get("requirements", {})
     blocking = [a for a in spec.get("ambiguities", []) if a.get("blocking")]
     if not blocking:
@@ -31,11 +40,28 @@ def requirements_clear(ctx: StageContext, _: StageResult | None) -> tuple[bool, 
 
 
 def has_changes(_: StageContext, result: StageResult | None) -> tuple[bool, str]:
+    """Check that the stage proposed at least one file change.
+
+    Args:
+        result: The stage result, if any.
+
+    Returns:
+        A pair of whether the gate passed and a detail message.
+    """
     n = len(result.changes) if result else 0
     return n > 0, f"{n} file change(s)"
 
 
 def python_compiles(ctx: StageContext, result: StageResult | None) -> tuple[bool, str]:
+    """Check that every proposed Python file compiles.
+
+    Args:
+        ctx: Unused stage context.
+        result: The stage result, if any.
+
+    Returns:
+        A pair of whether the gate passed and the compiler errors or a summary.
+    """
     if result is None:
         return True, "nothing to compile"
     files = {c.path: c.content for c in result.changes if c.action == "write"}
@@ -44,6 +70,14 @@ def python_compiles(ctx: StageContext, result: StageResult | None) -> tuple[bool
 
 
 def tests_pass(_: StageContext, result: StageResult | None) -> tuple[bool, str]:
+    """Check that the test run in the result passed.
+
+    Args:
+        result: The test stage result, if any.
+
+    Returns:
+        A pair of whether the gate passed and the summary, with the output tail on failure.
+    """
     out = result.output if result else {}
     detail = out.get("summary", "")
     if not out.get("passed"):
@@ -52,13 +86,29 @@ def tests_pass(_: StageContext, result: StageResult | None) -> tuple[bool, str]:
 
 
 def no_blocking_findings(_: StageContext, result: StageResult | None) -> tuple[bool, str]:
+    """Check that the result contains no blocking policy findings.
+
+    Args:
+        result: The scan stage result, if any.
+
+    Returns:
+        A pair of whether the gate passed and the number of blocking findings.
+    """
     findings = (result.output if result else {}).get("findings", [])
     blocking = [f for f in findings if f["severity"] == "block"]
     return not blocking, f"{len(blocking)} blocking finding(s)"
 
 
 def acceptance_criteria_covered(ctx: StageContext, result: StageResult | None) -> tuple[bool, str]:
-    """Every acceptance criterion from requirements must be mapped to at least one test."""
+    """Check that every acceptance criterion is mapped to at least one test.
+
+    Args:
+        ctx: Context supplying the requirements from upstream.
+        result: The test stage result, whose `covers` output lists criterion ids.
+
+    Returns:
+        A pair of whether the gate passed and the uncovered criteria, if any.
+    """
     spec = ctx.upstream.get("requirements", {})
     criteria = {c["id"] for c in spec.get("acceptance_criteria", [])}
     covered = set((result.output if result else {}).get("covers", []))

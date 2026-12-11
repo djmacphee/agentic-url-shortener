@@ -8,17 +8,38 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 
 @dataclass
 class _Bucket:
+    """Token balance of one client.
+
+    Attributes:
+        tokens: Tokens currently available, possibly fractional.
+        updated: Clock reading when `tokens` was last refreshed.
+    """
+
     tokens: float
     updated: float
 
 
 class TokenBucketLimiter:
-    def __init__(self, per_minute: int, clock=time.monotonic) -> None:
+    """Thread-safe token-bucket limiter with one bucket per client key.
+
+    Each bucket starts full, holds up to `per_minute` tokens and refills continuously.
+
+    Args:
+        per_minute: Requests allowed per minute; values below 1 are treated as 1.
+        clock: Monotonic clock returning seconds. Replaced in tests.
+
+    Attributes:
+        capacity: Maximum tokens per bucket.
+        refill_per_sec: Tokens added to a bucket each second.
+    """
+
+    def __init__(self, per_minute: int, clock: Callable[[], float] = time.monotonic) -> None:
         self.capacity = float(max(per_minute, 1))
         self.refill_per_sec = self.capacity / 60.0
         self._clock = clock
@@ -26,7 +47,15 @@ class TokenBucketLimiter:
         self._lock = threading.Lock()
 
     def acquire(self, key: str) -> tuple[bool, float]:
-        """Take one token. Returns (allowed, retry_after_seconds)."""
+        """Take one token from the client's bucket if one is available.
+
+        Args:
+            key: Client identifier, for example an IP address.
+
+        Returns:
+            A pair of (allowed, retry_after_seconds). The delay is 0.0 when allowed, otherwise
+            the time until a token is available.
+        """
         now = self._clock()
         with self._lock:
             bucket = self._buckets.get(key)

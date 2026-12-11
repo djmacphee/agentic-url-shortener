@@ -16,11 +16,32 @@ HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options"}
 
 
 def module_name(path: str) -> str:
+    """Convert a Python file path to its dotted module name.
+
+    Args:
+        path: POSIX path ending in `.py`.
+
+    Returns:
+        The dotted name, with a trailing `.__init__` dropped for packages.
+    """
     mod = path[:-3].replace("/", ".")
     return mod[: -len(".__init__")] if mod.endswith(".__init__") else mod
 
 
 def build_index(files: dict[str, str], package_prefixes: tuple[str, ...] = ("shortener",)) -> dict:
+    """Build a static index of modules, routes, ORM models and internal imports.
+
+    Only `.py` files under `package_prefixes` are parsed. A file with a syntax error is recorded
+    with an `error` entry instead of being indexed further.
+
+    Args:
+        files: Mapping of relative path to source text.
+        package_prefixes: Path and module prefixes that count as the application code.
+
+    Returns:
+        A dict with `modules`, `routes`, `models` and `imports` (module to sorted list of
+        internal modules it imports).
+    """
     modules: dict[str, dict[str, Any]] = {}
     routes: list[dict[str, str]] = []
     models: list[dict[str, Any]] = []
@@ -67,7 +88,15 @@ def build_index(files: dict[str, str], package_prefixes: tuple[str, ...] = ("sho
 
 
 def blast_radius(index: dict, changed_modules: list[str]) -> list[str]:
-    """Modules that (transitively) depend on any changed module, including the changed ones."""
+    """Find the modules that depend, directly or transitively, on any changed module.
+
+    Args:
+        index: Index returned by `build_index`.
+        changed_modules: Module names the design says will change. Unknown names are ignored.
+
+    Returns:
+        Sorted module names, including the changed modules themselves.
+    """
     reverse: dict[str, set[str]] = defaultdict(set)
     for mod, deps in index.get("imports", {}).items():
         for d in deps:
@@ -84,6 +113,17 @@ def blast_radius(index: dict, changed_modules: list[str]) -> list[str]:
 
 
 def _routes_of(fn: ast.FunctionDef | ast.AsyncFunctionDef, mod: str) -> list[dict[str, str]]:
+    """Extract HTTP routes declared by decorators on a function.
+
+    Recognises decorators such as `@router.get("/path")` with a literal path.
+
+    Args:
+        fn: The function definition to inspect.
+        mod: Dotted name of the module containing it.
+
+    Returns:
+        One dict per route with `method`, `path` and `handler`.
+    """
     out = []
     for dec in fn.decorator_list:
         if (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute)
@@ -95,6 +135,14 @@ def _routes_of(fn: ast.FunctionDef | ast.AsyncFunctionDef, mod: str) -> list[dic
 
 
 def _is_orm_model(node: ast.ClassDef) -> bool:
+    """Report whether a class looks like an ORM model.
+
+    Args:
+        node: The class definition to inspect.
+
+    Returns:
+        True when the class body assigns `__tablename__`.
+    """
     return any(
         isinstance(stmt, ast.Assign)
         and any(isinstance(t, ast.Name) and t.id == "__tablename__" for t in stmt.targets)
@@ -103,6 +151,14 @@ def _is_orm_model(node: ast.ClassDef) -> bool:
 
 
 def _columns(node: ast.ClassDef) -> list[str]:
+    """List the annotated attributes of a class body, taken as the model's columns.
+
+    Args:
+        node: The class definition to inspect.
+
+    Returns:
+        Attribute names in declaration order.
+    """
     return [
         stmt.target.id for stmt in node.body
         if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)

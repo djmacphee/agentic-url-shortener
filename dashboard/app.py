@@ -78,7 +78,14 @@ box-shadow:0 1px 3px rgba(30,36,51,.08)}
 """
 
 def _menu() -> list[tuple[str, str, str, list[tuple[str, str, str]]]]:
-    """The banner options: (key, label, path, sub-items). Sub-items drop down on hover/focus."""
+    """Build the banner navigation.
+
+    Collects the documentation list from the repository on every call.
+
+    Returns:
+        Tuples of (key, label, path, sub-items). Sub-items drop down on hover/focus and are
+        (key, label, path) tuples.
+    """
     arch = [(f"arch/{sl}", label, f"/architecture/{sl}") for sl, label, _ in repo.ARCH_PAGES]
     docs = [("docs/", "All documents", "/docs")] + [
         (f"docs/{d.slug}", d.title, f"/docs/{d.slug}") for d in repo.collect_docs()]
@@ -89,12 +96,31 @@ def _menu() -> list[tuple[str, str, str, list[tuple[str, str, str]]]]:
 
 
 def _markdown(md: str) -> str:
-    """Rendered in the browser: marked and mermaid load from a CDN, as the diagrams already did."""
+    """Wrap markdown in an article that the browser renders.
+
+    Rendered in the browser: marked and mermaid load from a CDN, as the diagrams already did.
+
+    Args:
+        md: Markdown source. A closing script tag inside it is escaped.
+
+    Returns:
+        HTML for the article element.
+    """
     raw = md.replace("</script", "<\\/script")
     return f"<article class='md'><script type='text/markdown'>{raw}</script></article>"
 
 
 def _page(title: str, body: str, active: str = "runs") -> HTMLResponse:
+    """Wrap a body in the shared page chrome (banner, navigation, styles, scripts).
+
+    Args:
+        title: Document title, escaped.
+        body: Trusted HTML for the main area.
+        active: Navigation key to highlight.
+
+    Returns:
+        The complete HTML response.
+    """
     items = ""
     for key, label, path, subs in _menu():
         on = active == key or active.startswith(key + "/")
@@ -127,6 +153,15 @@ def _page(title: str, body: str, active: str = "runs") -> HTMLResponse:
 
 
 def _kpis(metrics: dict, keys: list[str]) -> str:
+    """Render a row of KPI tiles.
+
+    Args:
+        metrics: Metric values by name.
+        keys: Names of the metrics to show, in order; missing ones show "None".
+
+    Returns:
+        HTML for the tile grid.
+    """
     return "<div class='kpis'>" + "".join(
         f"<div class='kpi'><b>{html.escape(str(metrics.get(k)))}</b>"
         f"<span class='muted'>{k}</span></div>" for k in keys) + "</div>"
@@ -134,6 +169,13 @@ def _kpis(metrics: dict, keys: list[str]) -> str:
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
+    """Show the run list with aggregate reliability metrics.
+
+    Reads the state database and run directories; changes nothing.
+
+    Returns:
+        The runs page.
+    """
     state = StateStore(runs_root() / "orchestrator.db")
     agg = aggregate(runs_root())
     rows = "".join(
@@ -151,17 +193,37 @@ def index() -> HTMLResponse:
 
 @app.get("/repo", response_class=HTMLResponse)
 def repo_status() -> HTMLResponse:
-    """What is ready to merge, branch status, documentation and architecture."""
+    """Show what is ready to merge, branch status, documentation and architecture.
+
+    Returns:
+        The repository status page.
+    """
     return _page("Repository status", repo.render(), active="repo")
 
 
 @app.get("/architecture", response_class=HTMLResponse)
 def architecture_home() -> RedirectResponse:
+    """Redirect to the first architecture sub page.
+
+    Returns:
+        A redirect response.
+    """
     return RedirectResponse(f"/architecture/{repo.ARCH_PAGES[0][0]}")
 
 
 @app.get("/architecture/{slug}", response_class=HTMLResponse)
 def architecture(slug: str) -> HTMLResponse:
+    """Show one architecture sub page taken from docs/ARCHITECTURE.md.
+
+    Args:
+        slug: Identifier of the architecture page.
+
+    Returns:
+        The rendered page.
+
+    Raises:
+        HTTPException: 404 when the slug is unknown.
+    """
     page = repo.architecture_page(slug)
     if page is None:
         raise HTTPException(404, "unknown architecture page")
@@ -174,11 +236,27 @@ def architecture(slug: str) -> HTMLResponse:
 
 @app.get("/docs", response_class=HTMLResponse)
 def docs_index() -> HTMLResponse:
+    """Show the index of repository documents.
+
+    Returns:
+        The documentation index page.
+    """
     return _page("Documentation", repo.render_docs_index(), active="docs/")
 
 
 @app.get("/docs/{slug}", response_class=HTMLResponse)
 def doc_page(slug: str) -> HTMLResponse:
+    """Show one repository document rendered from markdown.
+
+    Args:
+        slug: Identifier of the document.
+
+    Returns:
+        The rendered page.
+
+    Raises:
+        HTTPException: 404 when the slug is unknown.
+    """
     found = repo.doc_markdown(slug)
     if found is None:
         raise HTTPException(404, "unknown document")
@@ -190,6 +268,19 @@ def doc_page(slug: str) -> HTMLResponse:
 
 @app.get("/runs/{run_id}", response_class=HTMLResponse)
 def run_detail(run_id: str) -> HTMLResponse:
+    """Show one run: workflow graph, stage table, release report and audit trail.
+
+    Reads the state database and the run's audit log, and verifies the audit hash chain.
+
+    Args:
+        run_id: Identifier of the run.
+
+    Returns:
+        The run detail page.
+
+    Raises:
+        HTTPException: 404 when the run is unknown.
+    """
     state = StateStore(runs_root() / "orchestrator.db")
     try:
         run = state.get_run(run_id)

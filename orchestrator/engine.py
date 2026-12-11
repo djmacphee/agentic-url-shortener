@@ -49,6 +49,23 @@ from orchestrator.types import (
 
 @dataclass
 class StageContext:
+    """Everything a handler, condition or gate may read about a stage execution.
+
+    Attributes:
+        run_id: Identifier of the run.
+        scenario: Id of the scenario being run.
+        stage: The stage definition being executed.
+        requirement: The requirement text, including any amendments.
+        upstream: Outputs of satisfied upstream stages, by stage id.
+        workspace: The run's git workspace.
+        run_dir: Directory holding the run's files, such as the audit log.
+        lineage: Earlier "decision" audit entries, for provenance.
+        attempt: 1-based attempt number within the current handler.
+        invocation: 1-based count of handler invocations for the stage across the run.
+        feedback: Feedback from a failed gate or rework to act on, if any.
+        options: Engine-wide options from the configuration.
+    """
+
     run_id: str
     scenario: str
     stage: Stage
@@ -69,6 +86,18 @@ Condition = Callable[[StageContext], tuple[bool, str]]
 
 @dataclass
 class EngineConfig:
+    """Settings for an Engine.
+
+    Attributes:
+        runs_root: Directory under which each run gets its own subdirectory.
+        max_parallel: Maximum number of stages run concurrently in one batch.
+        max_failures: Failure budget. When it is spent the kill switch is triggered.
+        backoff_scale: Multiplier for retry delays. Tests use 0 to skip sleeping.
+        scripted_events: Events to inject after named stages, each with after_stage, text
+            and optionally actor.
+        options: Free-form options passed to handlers through the stage context.
+    """
+
     runs_root: Path
     max_parallel: int = 4
     max_failures: int = 10
@@ -78,6 +107,32 @@ class EngineConfig:
 
 
 class Engine:
+    """Execute a stage graph durably, with retries, gates, rollback, replanning and approvals.
+
+    Call create_run once, then `await run(run_id)`. A run may be resumed by calling run again.
+
+    Args:
+        graph: The stage graph to execute.
+        handlers: Handler functions by name. Sync handlers run in a worker thread.
+        conditions: Condition predicates by name, returning (should_run, reason).
+        state: The durable state store.
+        gateway: Source of human decisions and answers.
+        policy: Policy engine that checks proposed file changes.
+        config: Engine settings.
+
+    Attributes:
+        graph: The stage graph.
+        handlers: Handler functions by name.
+        conditions: Condition predicates by name.
+        state: The durable state store.
+        gateway: Source of human decisions and answers.
+        policy: Policy engine that checks proposed file changes.
+        config: Engine settings.
+
+    Raises:
+        ValueError: A non-human stage, or a fallback, names a handler that is not registered.
+    """
+
     def __init__(
         self, graph: Graph, handlers: dict[str, Handler], conditions: dict[str, Condition],
         state: StateStore, gateway: HumanGateway, policy: PolicyEngine, config: EngineConfig,
@@ -97,6 +152,22 @@ class Engine:
         self, run_id: str, scenario: str, requirement: str, baseline: dict[str, str] | None = None,
         target_repo: Path | None = None,
     ) -> Path:
+        """Create the run directory, git workspace and state rows for a new run.
+
+        Creates directories on disk, creates a git worktree of target_repo or a fresh
+        repository seeded with the baseline, and writes the run and its stages to the state
+        store. Does not start executing.
+
+        Args:
+            run_id: Unique run identifier. The branch is named agent/<run_id>.
+            scenario: Id of the scenario being run.
+            requirement: The requirement text.
+            baseline: Files to seed a fresh workspace with. Ignored if target_repo is set.
+            target_repo: Existing repository to work in through a git worktree.
+
+        Returns:
+            The run directory.
+        """
         run_dir = self.config.runs_root / run_id
         ws_root = run_dir / "workspace"
         run_dir.mkdir(parents=True, exist_ok=False)
@@ -115,6 +186,20 @@ class Engine:
         return run_dir
 
     async def run(self, run_id: str) -> RunStatus:
+        """Execute or resume a run until it succeeds, fails, pauses or is stopped.
+
+        Sets up per-run state (audit log, workspace, kill switch, failure budget), installs a
+        signal handler, and recovers from a crash or pause by resetting running and waiting
+        stages to pending and discarding uncommitted workspace changes. Then runs the main
+        loop. An unexpected engine error causes a safe stop rather than propagating. Writes
+        to the state store, the audit log and the git workspace.
+
+        Args:
+            run_id: Identifier of a run made by create_run.
+
+        Returns:
+            The final status: SUCCEEDED, FAILED, PAUSED or STOPPED.
+        """
         run = self.state.get_run(run_id)
         self.run_dir = self.config.runs_root / run_id
         self.audit = AuditLog(self.run_dir / "audit.jsonl", run_id)
@@ -156,6 +241,18 @@ class Engine:
         return status
 
     async def _loop(self, run_id: str) -> RunStatus:
+        """Run batches of ready stages until nothing is ready or the run is killed.
+
+        Each iteration checks the kill switch, applies amendments, replans, then runs up to
+        max_parallel ready stages concurrently. A stage task that raises is marked FAILED.
+
+        Args:
+            run_id: The run identifier.
+
+        Returns:
+            STOPPED if the kill switch fired. Otherwise PAUSED if a stage waits on a human,
+            SUCCEEDED if all stages are satisfied, or FAILED.
+        """
         while True:
             if self.kill.triggered():
                 return self._safe_stop(run_id, self.kill.reason)
@@ -185,6 +282,18 @@ class Engine:
                 self.audit.append("parallel_join", stages=batch)
 
     def _safe_stop(self, run_id: str, reason: str) -> RunStatus:
+        """Stop the run in a consistent state.
+
+        Resets running stages to pending and hard-resets the workspace to its last commit, so
+        uncommitted partial writes are lost. Records the stop in the audit log.
+
+        Args:
+            run_id: The run identifier.
+            reason: Why the run is stopping, for the audit log.
+
+        Returns:
+            Always RunStatus.STOPPED.
+        """
         for sid, rec in self.state.stages(run_id).items():
             if rec.status == StageStatus.RUNNING:
                 self.state.update_stage(run_id, sid, status=StageStatus.PENDING)
@@ -197,6 +306,19 @@ class Engine:
     # Context, hashing, replanning
     # ======================================================================================
     def _input_hash(self, run_id: str, stage: Stage, stages: dict | None = None) -> str:
+        """Hash everything that determines a stage's result.
+
+        The hash covers the stage definition, its dependencies' output hashes and, for stages
+        that read it, the requirement text. A changed hash means the stage must re-run.
+
+        Args:
+            run_id: The run identifier.
+            stage: The stage to hash.
+            stages: Stage records to use, to avoid re-reading them. Loaded if omitted.
+
+        Returns:
+            The hex digest.
+        """
         stages = stages or self.state.stages(run_id)
         payload: dict[str, Any] = {
             "stage": stage.to_dict(),
@@ -207,6 +329,15 @@ class Engine:
         return sha256_of(payload)
 
     def _context(self, run_id: str, stage: Stage) -> StageContext:
+        """Build the context passed to a stage's handler, conditions and gates.
+
+        Args:
+            run_id: The run identifier.
+            stage: The stage about to run.
+
+        Returns:
+            The context, with the outputs of satisfied upstream stages and the decision lineage.
+        """
         run = self.state.get_run(run_id)
         stages = self.state.stages(run_id)
         upstream: dict[str, dict[str, Any]] = {}
@@ -222,6 +353,15 @@ class Engine:
         )
 
     async def _replan(self, run_id: str) -> None:
+        """Invalidate finished stages whose input hash has changed.
+
+        Invalidated stages go back to pending. Stages with unchanged inputs are reused. If an
+        invalidated stage had committed workspace changes, the workspace is rebuilt without
+        them. Writes to the state store, the audit log and the git workspace.
+
+        Args:
+            run_id: The run identifier.
+        """
         stages = self.state.stages(run_id)
         invalidated: list[str] = []
         for sid in self.graph.order:
@@ -250,6 +390,14 @@ class Engine:
                                           reason="replan invalidated workspace changes")
 
     def _apply_events(self, run_id: str) -> None:
+        """Apply queued run events, such as requirement amendments, and mark them applied.
+
+        An amendment appends text to the requirement, which changes input hashes and so
+        triggers a replan.
+
+        Args:
+            run_id: The run identifier.
+        """
         for ev in self.state.pending_events(run_id):
             if ev["kind"] == "amend_requirement":
                 run = self.state.get_run(run_id)
@@ -261,6 +409,14 @@ class Engine:
             self.state.mark_event_applied(ev["id"])
 
     def _fire_scripted_events(self, run_id: str, after_stage: str) -> None:
+        """Queue the scripted events that are due after a stage, once each.
+
+        Fired events are remembered in the run config so a resumed run does not repeat them.
+
+        Args:
+            run_id: The run identifier.
+            after_stage: Id of the stage that has just succeeded.
+        """
         run = self.state.get_run(run_id)
         fired = run.config.get("fired_events", [])
         for i, ev in enumerate(self.config.scripted_events):
@@ -271,7 +427,17 @@ class Engine:
                 self.state.update_run(run_id, config={**run.config, "fired_events": fired})
 
     async def _rebuild_workspace(self, run_id: str, exclude: set[str], reason: str) -> None:
-        """Rollback: reset to the run's base, then re-apply every still-valid stage's changes."""
+        """Roll back the workspace to the run's base, then re-apply every still-valid stage.
+
+        Holds the workspace lock. Resets the git workspace, re-applies and re-commits the
+        changes of succeeded mutating stages that are not excluded, and clears the commit of
+        the excluded ones.
+
+        Args:
+            run_id: The run identifier.
+            exclude: Ids of stages whose changes must be dropped.
+            reason: Why the rollback happened, for commit messages and the audit log.
+        """
         async with self._ws_lock:
             run = self.state.get_run(run_id)
             before = self.ws.head()
@@ -296,6 +462,19 @@ class Engine:
     # Stage execution
     # ======================================================================================
     async def _execute_stage(self, run_id: str, sid: str) -> None:
+        """Run one stage to a terminal or waiting state.
+
+        Evaluates the condition (skipping the stage if false) and entry gates. Human stages go
+        to a checkpoint. Other stages run the handler under a retry loop: a transient error
+        backs off and retries, a gate failure retries with feedback or sends work back
+        upstream, and a permanent error moves on to the fallback handler. The stage ends
+        FAILED when every attempt is spent. Failures are charged to the failure budget. Writes
+        to the state store, the audit log and, through the handler result, the git workspace.
+
+        Args:
+            run_id: The run identifier.
+            sid: Id of the stage to run.
+        """
         stage = self.graph.stages[sid]
         input_hash = self._input_hash(run_id, stage)
         ctx = self._context(run_id, stage)
@@ -395,12 +574,26 @@ class Engine:
         self.audit.append("stage_failed", stage=sid, error=last_error[:2000])
 
     async def _call(self, handler_name: str, ctx: StageContext) -> StageResult:
+        """Invoke a handler, running a synchronous one in a worker thread.
+
+        Args:
+            handler_name: Name of the registered handler.
+            ctx: The stage context to pass.
+
+        Returns:
+            The handler's result.
+        """
         handler = self.handlers[handler_name]
         if inspect.iscoroutinefunction(handler):
             return await handler(ctx)
         return await asyncio.to_thread(handler, ctx)  # type: ignore[arg-type]
 
     def _charge_failure(self) -> bool:
+        """Charge one failure to the budget and trigger the kill switch if it is spent.
+
+        Returns:
+            True if the budget is exhausted and the run is being stopped.
+        """
         if self.budget.record():
             self.kill.trigger(f"failure budget exhausted ({self.budget.max_failures} failures)")
             return True
@@ -409,7 +602,27 @@ class Engine:
     async def _accept(
         self, run_id: str, stage: Stage, ctx: StageContext, result: StageResult
     ) -> str | None:
-        """Validate and land a result. Raises GateFailure. Returns a marker if it awaits a human."""
+        """Validate a handler result and land it in the workspace.
+
+        For mutating stages, checks the changes against policy, applies and commits them under
+        the workspace lock, then runs the exit gates, rolling the commit back if one fails.
+        Non-mutating stages only run the exit gates. A policy escalation asks for human
+        approval. Writes to the audit log, the state store and the git workspace.
+
+        Args:
+            run_id: The run identifier.
+            stage: The stage that produced the result.
+            ctx: The context the handler ran with.
+            result: The handler's result. Its output gains a "_commit" key if committed.
+
+        Returns:
+            "awaiting" if the stage must wait for a human to approve a policy escalation,
+            otherwise None.
+
+        Raises:
+            GateFailure: A policy block or an exit gate rejected the result.
+            PermanentError: A human rejected a policy escalation.
+        """
         escalations = []
         if stage.mutates_workspace:
             findings = self.policy.check_changes(result.changes, stage.allowed_paths)
@@ -469,6 +682,16 @@ class Engine:
         return None
 
     def _run_exit_gates(self, stage: Stage, ctx: StageContext, result: StageResult) -> None:
+        """Run a stage's exit gates in order, auditing each outcome.
+
+        Args:
+            stage: The stage whose gates to run.
+            ctx: The stage context.
+            result: The handler result under test.
+
+        Raises:
+            GateFailure: A gate failed. Later gates are not run.
+        """
         for gate in stage.exit_gates:
             ok, detail = GATES[gate](ctx, result)
             self.audit.append("exit_gate", stage=stage.id, gate=gate, passed=ok,
@@ -480,6 +703,19 @@ class Engine:
         self, run_id: str, stage: Stage, input_hash: str, handler_name: str,
         result: StageResult, seconds: float,
     ) -> None:
+        """Record a stage as SUCCEEDED and audit its decisions.
+
+        Stores the output, output hash and commit in the state store, writes decision and
+        stage_succeeded audit entries, and fires any scripted events due after the stage.
+
+        Args:
+            run_id: The run identifier.
+            stage: The stage that succeeded.
+            input_hash: The input hash the stage ran with.
+            handler_name: Name of the handler that produced the result, or "human".
+            result: The accepted result.
+            seconds: Wall-clock duration of the successful attempt.
+        """
         output = {k: v for k, v in result.output.items() if k != "_commit"}
         output_hash = sha256_of({"output": output,
                                  "changes": [c.model_dump() for c in result.changes]})
@@ -503,7 +739,19 @@ class Engine:
         self._fire_scripted_events(run_id, stage.id)
 
     async def _rework(self, run_id: str, stage: Stage, detail: str) -> bool:
-        """Send work back upstream (non-linear flow). False if the rework budget is spent."""
+        """Send work back to the stage's rework target (non-linear flow).
+
+        Resets the target and the failing stage to pending, passes the failure detail to the
+        target as feedback, and rebuilds the workspace without the target's changes.
+
+        Args:
+            run_id: The run identifier.
+            stage: The stage whose gate failed. It must have a rework target.
+            detail: The gate failure detail, given to the target as feedback.
+
+        Returns:
+            True if rework was started, False if the rework budget is spent.
+        """
         rec = self.state.stage(run_id, stage.id)
         target = stage.rework_target
         assert target is not None
@@ -526,6 +774,21 @@ class Engine:
     def _decide(
         self, run_id: str, stage_id: str, input_hash: str, kind: str, req: ApprovalRequest
     ) -> dict[str, Any] | None:
+        """Get a human decision, from the state store first and then from the gateway.
+
+        A decision recorded for this input hash is reused. Otherwise the gateway is asked, and
+        a decision it returns is stored. Audits the approval or rejection.
+
+        Args:
+            run_id: The run identifier.
+            stage_id: The stage needing the decision.
+            input_hash: Input hash the decision must be recorded against.
+            kind: The decision kind, such as "approval" or "policy_approval".
+            req: The request to show if the gateway is asked.
+
+        Returns:
+            A dict with approved, actor and reason, or None if the decision is deferred.
+        """
         stored = self.state.latest_decision(run_id, stage_id, input_hash, kind)
         if stored is None:
             d = self.gateway.approve(req)
@@ -541,6 +804,18 @@ class Engine:
         return {"approved": approved, "actor": stored["actor"], "reason": stored.get("reason")}
 
     def _human_stage(self, run_id: str, stage: Stage, ctx: StageContext, input_hash: str) -> None:
+        """Run a human checkpoint stage.
+
+        Clarification stages are delegated to _clarification. For approval stages the stage
+        becomes SUCCEEDED if approved, FAILED if rejected, or AWAITING_APPROVAL if the
+        decision is deferred.
+
+        Args:
+            run_id: The run identifier.
+            stage: The human stage.
+            ctx: The stage context.
+            input_hash: The stage's current input hash.
+        """
         if stage.handler == "clarification":
             self._clarification(run_id, stage, ctx, input_hash)
             return
@@ -564,6 +839,18 @@ class Engine:
                               actor=decision["actor"])
 
     def _clarification(self, run_id: str, stage: Stage, ctx: StageContext, input_hash: str) -> None:
+        """Collect answers to the blocking ambiguities found by the requirements stage.
+
+        Uses stored answers if present, otherwise asks the gateway. If the answers are
+        deferred the stage becomes AWAITING_INPUT. Otherwise non-blocking ambiguities are
+        resolved with their default assumptions and the stage succeeds.
+
+        Args:
+            run_id: The run identifier.
+            stage: The clarification stage.
+            ctx: The stage context. Its upstream "requirements" output supplies the ambiguities.
+            input_hash: The stage's current input hash.
+        """
         ambiguities = ctx.upstream.get("requirements", {}).get("ambiguities", [])
         questions = [a for a in ambiguities if a.get("blocking")]
         stored = self.state.latest_decision(run_id, stage.id, input_hash, "input")
@@ -593,7 +880,14 @@ class Engine:
     # Resolving a paused policy escalation (on resume, after `orch approve`)
     # ======================================================================================
     def resolve_escalations(self, run_id: str) -> None:
-        """Resolve policy-escalated stages whose approval has since been recorded."""
+        """Resolve policy-escalated stages whose approval has since been recorded.
+
+        An approved stage is marked SUCCEEDED. A rejected one is marked FAILED, its commit is
+        forgotten, and a workspace rebuild is flagged for the caller.
+
+        Args:
+            run_id: The run identifier.
+        """
         for sid, rec in self.state.stages(run_id).items():
             if rec.status != StageStatus.AWAITING_APPROVAL or not rec.commit_sha:
                 continue
@@ -619,6 +913,17 @@ class Engine:
 
 
 def _approval_summary(stage: Stage, ctx: StageContext) -> str:
+    """Build the text shown to a human approving a stage.
+
+    Prefers the release report, then any proposed schema changes, then the stage description.
+
+    Args:
+        stage: The stage awaiting approval.
+        ctx: The stage context, whose upstream outputs supply the content.
+
+    Returns:
+        The summary text.
+    """
     if "release_report" in ctx.upstream:
         return ctx.upstream["release_report"].get("markdown", "")[:6000]
     design = ctx.upstream.get("design", {})
@@ -631,6 +936,11 @@ def _approval_summary(stage: Stage, ctx: StageContext) -> str:
 
 
 def _iso_now() -> str:
+    """Return the current UTC time as an ISO 8601 string.
+
+    Returns:
+        The timestamp.
+    """
     from datetime import UTC, datetime
 
     return datetime.now(UTC).isoformat()

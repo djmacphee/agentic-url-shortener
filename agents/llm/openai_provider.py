@@ -14,6 +14,22 @@ from orchestrator.types import PermanentError, TransientError
 
 
 class OpenAIProvider:
+    """OpenAI provider using JSON mode and local Pydantic validation.
+
+    Each `complete` call makes a network request to the OpenAI API. Requires the optional
+    `openai` package and credentials in the environment.
+
+    Args:
+        model: Model id. Defaults to ORCH_OPENAI_MODEL, which must be set if this is omitted.
+
+    Attributes:
+        name: Provider name, "openai".
+        client: The configured OpenAI SDK client.
+        model: The model id in use.
+
+    Raises:
+        PermanentError: No model was given and ORCH_OPENAI_MODEL is unset.
+    """
     name = "openai"
 
     def __init__(self, model: str | None = None) -> None:
@@ -26,6 +42,21 @@ class OpenAIProvider:
             raise PermanentError("set ORCH_OPENAI_MODEL to use the OpenAI provider")
 
     def complete(self, request: LLMRequest, schema: type[T]) -> T:
+        """Request a JSON completion and validate it against the schema.
+
+        The schema is embedded in the system prompt as JSON Schema.
+
+        Args:
+            request: The system and user prompts.
+            schema: Pydantic model the response must match.
+
+        Returns:
+            The validated instance of `schema`.
+
+        Raises:
+            TransientError: Rate limit, timeout, connection error or a 5xx response.
+            PermanentError: Any other API error status.
+        """
         o = self._openai
         system = (f"{request.system}\n\nRespond with a single JSON object matching this JSON "
                   f"Schema:\n{json.dumps(schema.model_json_schema())}")

@@ -20,10 +20,27 @@ HUMAN_RESPONSES = {"approval_granted", "approval_rejected", "input_received"}
 
 
 def _ts(entry: dict[str, Any]) -> datetime:
+    """Parse the timestamp of an audit entry.
+
+    Args:
+        entry: Audit entry with an ISO-8601 `ts` field.
+
+    Returns:
+        The timestamp.
+    """
     return datetime.fromisoformat(entry["ts"])
 
 
 def run_metrics(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute reliability metrics for one run from its audit entries.
+
+    Args:
+        entries: The run's audit entries in order.
+
+    Returns:
+        A dict with the status, attempt, retry, rollback and fallback counts, first-pass
+        success rate, MTTR and latencies. Values that cannot be computed are None.
+    """
     counts: dict[str, int] = defaultdict(int)
     stage_attempts: dict[str, int] = defaultdict(int)
     stage_first_try: dict[str, bool] = {}
@@ -91,6 +108,15 @@ def run_metrics(entries: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def aggregate(runs_root: Path) -> dict[str, Any]:
+    """Aggregate metrics across every run under a runs directory.
+
+    Args:
+        runs_root: Directory whose subdirectories each hold an `audit.jsonl`.
+
+    Returns:
+        Run counts, success rate, totals, mean MTTR and active latency, and the per-run
+        metrics under `per_run`.
+    """
     per_run = {}
     for audit in sorted(runs_root.glob("*/audit.jsonl")):
         per_run[audit.parent.name] = run_metrics(read_entries(audit))
