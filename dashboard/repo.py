@@ -21,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
+TEST_PLAN = ROOT / "test-plan.md"
 MAIN = "main"
 
 CSS = """
@@ -358,7 +359,7 @@ def _doc_summary(text: str) -> str:
 
 
 def collect_docs() -> list[Doc]:
-    """List the README and every markdown file under docs/ and docs/adr/.
+    """List the README, the test plan and every markdown file under docs/ and docs/adr/.
 
     Runs `git log` for each file to find its last update.
 
@@ -366,7 +367,7 @@ def collect_docs() -> list[Doc]:
         The documents, with the README first.
     """
     docs = []
-    for p in sorted([*DOCS.glob("*.md"), *DOCS.glob("adr/*.md"), ROOT / "README.md"],
+    for p in sorted([*DOCS.glob("*.md"), *DOCS.glob("adr/*.md"), ROOT / "README.md", TEST_PLAN],
                     key=lambda p: (p.parent != ROOT, p.parent.name != "docs", str(p))):
         if not p.exists():
             continue
@@ -377,6 +378,31 @@ def collect_docs() -> list[Doc]:
         _, updated = _git("log", "-1", "--format=%cs", "--", rel)
         docs.append(Doc(rel, title, _doc_summary(text), len(text.splitlines()), updated, status))
     return docs
+
+
+def latest_eval_summary(evals_dir: Path) -> tuple[str, str] | None:
+    """Read the summary of the most recent evaluation run.
+
+    Evaluation runs are directories named ``eval-<date>-<time>-<id>``, so the newest one sorts
+    last. Links in the summary point at files relative to the run directory, which the
+    dashboard does not serve, so they are reduced to their text.
+
+    Args:
+        evals_dir: Directory holding the evaluation runs, normally ``.runs/evals``.
+
+    Returns:
+        ``(run name, summary markdown)`` for the newest run that has a ``summary.md``, or None
+        when there is none.
+    """
+    if not evals_dir.is_dir():
+        return None
+    runs = sorted(p.parent for p in evals_dir.glob("*/summary.md"))
+    if not runs:
+        return None
+    latest = runs[-1]
+    text = (latest / "summary.md").read_text(encoding="utf-8")
+    text = re.sub(r"\[([^\]]*)\]\((?!https?://)[^)]*\)", r"\1", text)
+    return latest.name, text
 
 
 # Sub-menu pages under Architecture: (slug, menu label, section number in ARCHITECTURE.md).

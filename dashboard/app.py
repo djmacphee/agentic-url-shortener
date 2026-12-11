@@ -91,6 +91,7 @@ def _menu() -> list[tuple[str, str, str, list[tuple[str, str, str]]]]:
         (f"docs/{d.slug}", d.title, f"/docs/{d.slug}") for d in repo.collect_docs()]
     return [("runs", "Runs", "/", []),
             ("repo", "Repository status", "/repo", []),
+            ("test-plan", "Test plan", "/test-plan", []),
             ("arch", "Architecture", arch[0][2], arch),
             ("docs", "Documentation", "/docs", docs)]
 
@@ -199,6 +200,32 @@ def repo_status() -> HTMLResponse:
         The repository status page.
     """
     return _page("Repository status", repo.render(), active="repo")
+
+
+@app.get("/test-plan", response_class=HTMLResponse)
+def test_plan() -> HTMLResponse:
+    """Show the test plan from test-plan.md and the result of the latest evaluation run.
+
+    Returns:
+        The test plan page. When test-plan.md is missing the page says so; when no evaluation
+        has run yet it says how to start one.
+    """
+    if repo.TEST_PLAN.exists():
+        plan = _markdown(repo.TEST_PLAN.read_text(encoding="utf-8"))
+    else:
+        plan = "<p class='muted'>test-plan.md is missing from the repository root.</p>"
+    latest = repo.latest_eval_summary(runs_root() / "evals")
+    if latest:
+        name, summary = latest
+        result = (f"<p class='muted'>From <code>.runs/evals/{html.escape(name)}/summary.md"
+                  f"</code>.</p>{_markdown(summary)}")
+    else:
+        result = ("<p class='muted'>No evaluation has run yet. Run <code>python -m evals</code> "
+                  "and reload this page.</p>")
+    body = (f"<div class='md'><p class='muted'>From <code>test-plan.md</code> in the repository "
+            f"root. The latest evaluation result is at the end of the page.</p></div>{plan}"
+            f"<h2>Latest evaluation run</h2>{result}")
+    return _page("Test plan", body, active="test-plan")
 
 
 @app.get("/architecture", response_class=HTMLResponse)

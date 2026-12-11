@@ -51,3 +51,26 @@ def test_architecture_and_docs_pages() -> None:
     assert "ARCHITECTURE.md" in client.get("/docs").text
     assert client.get("/docs/architecture").status_code == 200
     assert client.get("/docs/nope").status_code == 404
+
+
+def test_test_plan_page_shows_plan_and_latest_eval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The test plan page renders test-plan.md and the newest evaluation summary, links removed."""
+    from dashboard.app import app
+
+    monkeypatch.setenv("ORCH_RUNS_DIR", str(tmp_path))
+    client = TestClient(app)
+    empty = client.get("/test-plan")
+    assert empty.status_code == 200
+    assert "# Test plan" in empty.text and "No evaluation has run yet" in empty.text
+    for name, verdict in (("eval-20260101-000000-a", "OLD"), ("eval-20260102-000000-b", "NEW")):
+        (tmp_path / "evals" / name).mkdir(parents=True)
+        (tmp_path / "evals" / name / "summary.md").write_text(
+            f"# Orchestrator evaluation\n\n- {verdict} [API contract log](case/contract.txt)\n",
+            encoding="utf-8")
+    page = client.get("/test-plan").text
+    assert "eval-20260102-000000-b" in page and "NEW API contract log" in page
+    assert "OLD" not in page and "contract.txt" not in page
+    assert "/test-plan" in client.get("/repo").text  # menu entry
+    assert client.get("/docs/test-plan").status_code == 200
