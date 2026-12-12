@@ -60,7 +60,7 @@ class LLMProvider(Protocol):
         """
 
 
-def parse_json_output(text: str, schema: type[T]) -> T:
+def parse_json_output[M: BaseModel](text: str, schema: type[M]) -> M:
     """Validate raw model text (JSON, optionally fenced) against the schema.
 
     Args:

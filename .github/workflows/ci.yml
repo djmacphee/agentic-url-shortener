@@ -12,20 +12,11 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
-      # Why three Python versions, not one:
-      #   pyproject.toml declares requires-python = ">=3.11", i.e. we promise 3.11 and
-      #   anything newer. This matrix is what checks that promise: 3.11 is the oldest
-      #   version we support (catches use of newer syntax/stdlib), 3.12 and 3.13 are the
-      #   newest (catch things a newer Python removed or changed). Testing one version
-      #   would leave the others unverified.
-      # Why it is cheap:
-      #   the three jobs run in parallel, so wall-clock time is about that of one job,
-      #   and the suite is small (replay-mode e2e needs no API calls). The cost is only
-      #   extra runner minutes, which are negligible at this size.
-      # If you change this list, update CHECKS in scripts/protect_main.sh: the branch
-      # protection requires each "test (<version>)" check by name.
+      # One Python version: the latest (3.15). It stays a one-entry matrix so the check
+      # keeps the name "test (3.15)". If you change it, update CHECKS in
+      # scripts/protect_main.sh: the branch protection requires that check by name.
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.15"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

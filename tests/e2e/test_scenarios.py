@@ -14,6 +14,7 @@ import pytest
 
 from orchestrator.audit import read_entries, verify
 from orchestrator.metrics import run_metrics
+from orchestrator.procflags import NO_WINDOW
 from orchestrator.runtime import build_engine
 from orchestrator.scenarios import build_baseline, load_scenario
 from orchestrator.types import RunStatus, StageStatus
@@ -40,7 +41,8 @@ def _events(entries, name):
 def _main_files(ws: Path) -> set[str]:
     """Return the paths tracked on the workspace's main branch."""
     out = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main"], cwd=ws,
-                         capture_output=True, text=True, check=True).stdout
+                         capture_output=True, text=True, check=True,
+                         creationflags=NO_WINDOW).stdout
     return set(out.split())
 
 
@@ -67,7 +69,8 @@ def test_brownfield_rework_loop(tmp_path: Path) -> None:
     assert state.stage("run", "implement").invocations == 2
     assert state.stage("run", "schema_approval").status == StageStatus.SUCCEEDED
     merged = subprocess.run(["git", "show", "main:shortener/services/links.py"], cwd=ws,
-                            capture_output=True, text=True, check=True).stdout
+                            capture_output=True, text=True, check=True,
+                            creationflags=NO_WINDOW).stdout
     assert "click_count=Link.click_count + 1" in merged and "if not link.active" in merged
 
 
@@ -85,7 +88,8 @@ def test_ambiguous_clarify_replan_policy(tmp_path: Path) -> None:
     assert _events(entries, "policy_escalated")
     assert state.stage("run", "docs").invocations == 1  # never ran on stale pre-amendment design
     merged = subprocess.run(["git", "show", "main:shortener/services/url_validation.py"], cwd=ws,
-                            capture_output=True, text=True, check=True).stdout
+                            capture_output=True, text=True, check=True,
+                            creationflags=NO_WINDOW).stdout
     assert "verify=False" not in merged and "BlockedDomainError" in merged
 
 

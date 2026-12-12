@@ -35,7 +35,7 @@ and docs.
 | Multi-model evaluation harness + independent API contract suite | `evals/` (`python -m evals`) |
 | Scenarios + replay fixtures (+ generator) | `scenarios/`, `scripts/build_fixtures.py` |
 | Read-only dashboard | `dashboard/app.py` |
-| CI (lint, types, tests on 3.11–3.13, fixture drift check) | `.github/workflows/ci.yml` |
+| CI (lint, types, tests on 3.15, fixture drift check) | `.github/workflows/ci.yml` |
 | Deploy (optional) | `Dockerfile`, `render.yaml` |
 | Architecture, scenarios, risks, ADR, LangGraph comparison | `docs/` |
 
@@ -93,7 +93,7 @@ security scan → release report built from verifiable facts → human release a
 ## Assumptions
 
 * A single operator machine runs the orchestrator. Runs do not need distributed workers.
-* Python 3.11+ and git are available locally. The target system is Python.
+* Python 3.15+ and git are available locally. The target system is Python.
 * Targets are Python projects with top-level packages and pytest tests. The URL shortener is the
   default; `projects/*.yaml` sets the packages, allowlist, approval paths and prompt text for others.
 * "Human approval" in demos may be scripted, but is always labelled. Real use is

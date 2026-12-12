@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from orchestrator.deploy import DeployOutcome, LocalDeployer, probe
+from orchestrator.procflags import NO_WINDOW
 from orchestrator.project import DeployConfig
 from orchestrator.runtime import build_engine
 from orchestrator.scenarios import build_baseline, load_scenario
@@ -55,9 +56,9 @@ def _commit(repo: Path, mode: str) -> str:
     (repo / "behaviour").write_text(mode, encoding="utf-8")
     for cmd in (["add", "-A"], ["commit", "-q", "--allow-empty", "-m", mode]):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *cmd], cwd=repo,
-                       check=True, capture_output=True)
+                       check=True, capture_output=True, creationflags=NO_WINDOW)
     return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True,
-                          capture_output=True, text=True).stdout.strip()
+                          capture_output=True, text=True, creationflags=NO_WINDOW).stdout.strip()
 
 
 @pytest.fixture
@@ -65,7 +66,8 @@ def repo(tmp_path: Path) -> Path:
     """Return an empty git repository to commit test servers into."""
     path = tmp_path / "repo"
     path.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=path, check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=path, check=True,
+                   creationflags=NO_WINDOW)
     return path
 
 

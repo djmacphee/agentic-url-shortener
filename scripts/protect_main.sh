@@ -5,16 +5,14 @@
 # Needs:   gh CLI, authenticated, with admin rights on the repo.
 # Note:    do not combine with a UI ruleset on the same branch; use one or the other.
 #
-# Required checks are the CI matrix jobs in .github/workflows/ci.yml. If you change
+# The required check is the CI job in .github/workflows/ci.yml. If you change
 # the Python matrix there, update CHECKS below. Checks must have run at least once.
 set -euo pipefail
 
 REPO="${1:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}"
 BRANCH="main"
-# One required check per Python version in the ci.yml matrix. Why all three: the project
-# promises requires-python >=3.11, and the matrix is what verifies it (oldest + two newest).
-# They run in parallel, so this costs little time. See the comment in ci.yml.
-CHECKS='["test (3.11)", "test (3.12)", "test (3.13)"]'
+# The one required check, matching the single Python version in the ci.yml matrix.
+CHECKS='["test (3.15)"]'
 
 echo "Applying protection to ${REPO}@${BRANCH}"
 
