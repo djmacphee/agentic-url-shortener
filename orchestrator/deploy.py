@@ -314,8 +314,10 @@ class LocalDeployer:
         argv = shlex.split(self.config.start_command.replace("{port}", str(port)))
         if argv and argv[0] == "python":
             argv[0] = sys.executable
-        flags: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
-                                  | subprocess.DETACHED_PROCESS} if os.name == "nt"
+        # These constants exist only on Windows, so look them up by name to type-check on Linux.
+        win_flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                     | getattr(subprocess, "DETACHED_PROCESS", 0))
+        flags: dict[str, Any] = ({"creationflags": win_flags} if os.name == "nt"
                                  else {"start_new_session": True})
         with (release / "server.log").open("wb") as log:
             proc = subprocess.Popen(argv, cwd=release, env=env_vars, stdout=log,  # noqa: S603
