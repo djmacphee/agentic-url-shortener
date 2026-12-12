@@ -18,6 +18,7 @@ from agents.llm.provider import LLMRequest
 from agents.schemas import Ambiguity
 from evals import __main__ as runner
 from evals.__main__ import Model
+from orchestrator.procflags import NO_WINDOW
 from orchestrator.types import PermanentError, TransientError
 
 MODELS = [Model("claude-cli", "sonnet"), Model("claude-cli", "opus")]
@@ -88,7 +89,7 @@ def test_command_runs_a_case_in_a_worker_process(tmp_path: Path) -> None:
     """`python -m evals` completes a replay case through the real process pool."""
     done = subprocess.run([sys.executable, "-m", "evals", "--scenario", "greenfield",
                            "--output-dir", str(tmp_path)], capture_output=True, text=True,
-                          cwd=runner.REPO_ROOT, timeout=120)
+                          cwd=runner.REPO_ROOT, timeout=120, creationflags=NO_WINDOW)
     assert done.returncode == 0, done.stdout + done.stderr
 
 

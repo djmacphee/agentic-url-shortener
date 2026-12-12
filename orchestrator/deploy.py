@@ -314,9 +314,11 @@ class LocalDeployer:
         argv = shlex.split(self.config.start_command.replace("{port}", str(port)))
         if argv and argv[0] == "python":
             argv[0] = sys.executable
-        # These constants exist only on Windows, so look them up by name to type-check on Linux.
-        win_flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                     | getattr(subprocess, "DETACHED_PROCESS", 0))
+        # CREATE_NEW_PROCESS_GROUP exists only on Windows, so look it up by name to type-check on
+        # Linux. Use a hidden console (NO_WINDOW), not DETACHED_PROCESS: the venv's python.exe
+        # starts the real interpreter as a child, and with no console at all that child opens
+        # its own window.
+        win_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | NO_WINDOW
         flags: dict[str, Any] = ({"creationflags": win_flags} if os.name == "nt"
                                  else {"start_new_session": True})
         with (release / "server.log").open("wb") as log:

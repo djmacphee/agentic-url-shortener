@@ -1,5 +1,5 @@
 # Image for the URL shortener service (the orchestrator runs locally, not in this image).
-FROM python:3.12-slim
+FROM python:3.15-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.txt requirements-deploy.txt ./

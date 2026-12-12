@@ -27,7 +27,7 @@ requirements ∥ codebase_index → clarify? → design → schema_approval? →
 
 ## Quick start (local)
 
-Requires **Python 3.11+** and **git**.
+Requires **Python 3.15+** and **git**.
 
 ```bash
 python3 -m venv .venv
@@ -178,7 +178,7 @@ when idle, so the first request after a pause is slow.
 
 ## Testing approach
 
-128 tests, 90% line coverage, run in CI on Python 3.11–3.13 together with ruff, docstring checks,
+128 tests, 90% line coverage, run in CI on Python 3.15 together with ruff, docstring checks,
 mypy and a check that fixtures have not drifted from the reference code. An independent multi-model
 evaluation harness (`python -m evals`) also runs all three scenarios against live models and
 verifies generated services with an external HTTP contract suite. Details, limitations and

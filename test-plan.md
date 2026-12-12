@@ -32,7 +32,7 @@ recent evaluation run.
 | Evaluation | `evals/` (`python -m evals`) | 3 scenarios, about 8 checks each | Minutes | Optional (replay or live) |
 
 **Total in the automated suite: 128 tests**, all run by `make test` and by CI on every pull
-request, on Python 3.11, 3.12 and 3.13.
+request, on Python 3.15.
 
 ### What "replay mode" means
 

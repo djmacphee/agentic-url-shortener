@@ -21,6 +21,7 @@ from orchestrator.cli import main
 from orchestrator.codebase import build_index
 from orchestrator.pipeline import build_sdlc_graph
 from orchestrator.policy import PolicyConfig, PolicyEngine, Severity
+from orchestrator.procflags import NO_WINDOW
 from orchestrator.project import Project, load_project
 from orchestrator.state import StateStore
 from orchestrator.types import FileChange
@@ -147,5 +148,6 @@ def test_second_project_runs_end_to_end(tmp_path: Path, monkeypatch) -> None:
     assert [e["data"]["project"]["packages"] for e in started] == [["todo"], ["todo"]]
     merged = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main"], check=True,
                             cwd=tmp_path / "runs" / "r" / "workspace",
-                            capture_output=True, text=True).stdout.split()
+                            capture_output=True, text=True,
+                            creationflags=NO_WINDOW).stdout.split()
     assert "todo/__init__.py" in merged
