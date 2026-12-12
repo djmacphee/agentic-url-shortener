@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from fnmatch import fnmatch
@@ -71,6 +72,11 @@ DANGEROUS_CODE = {
     "tls-verify-disabled": re.compile(r"verify\s*=\s*False"),
     "os-system": re.compile(r"os\.system\("),
 }
+
+# Files whose validators and assertions guard security behaviour. Weakening them needs a human.
+SECURITY_PATHS = ("shortener/services/url_validation.py", "shortener/middleware/*", "tests/*")
+_ASSERT_LINE = re.compile(r"^\s*(assert\b|self\.assert\w+\(|pytest\.raises\()")
+_REJECT_LINE = re.compile(r"^\s*(raise\b|return\s+False\b)")
 
 
 @dataclass(frozen=True)
@@ -150,7 +156,8 @@ class PolicyEngine:
         self._stdlib = frozenset(sys.stdlib_module_names)
 
     def check_changes(
-        self, changes: list[FileChange], allowed_paths: tuple[str, ...] = ()
+        self, changes: list[FileChange], allowed_paths: tuple[str, ...] = (),
+        existing: Callable[[str], str | None] | None = None,
     ) -> list[Finding]:
         """Check a proposed set of changes before any of them is written to disk.
 
@@ -160,6 +167,8 @@ class PolicyEngine:
         Args:
             changes: The changes an agent proposed.
             allowed_paths: Path prefixes the stage may change. Empty means no scope restriction.
+            existing: Returns the current text of a file, or None if it does not exist. When
+                given, changes that weaken security checks are escalated for approval.
 
         Returns:
             All findings, in the order discovered. Empty when the change is clean.
@@ -188,6 +197,8 @@ class PolicyEngine:
                 continue
             total_lines += ch.content.count("\n") + 1
             findings.extend(self.scan_content(ch.path, ch.content))
+            if existing is not None:
+                findings.extend(self.check_weakening(ch.path, existing(ch.path), ch.content))
 
         if len(changes) > self.config.max_files:
             findings.append(Finding("change-size", Severity.REQUIRE_APPROVAL, "*",
@@ -196,6 +207,35 @@ class PolicyEngine:
             findings.append(Finding("change-size", Severity.REQUIRE_APPROVAL, "*",
                                     f"{total_lines} lines exceeds {self.config.max_changed_lines}"))
         return findings
+
+    def check_weakening(self, path: str, old: str | None, new: str) -> list[Finding]:
+        """Escalate a rewrite that removes assertions or rejection branches from security files.
+
+        Pattern based, like the rest of the policy: it counts assert lines in the tests and
+        ``raise`` or ``return False`` lines in the validators and middleware, and compares the
+        old and new text. A net removal needs a human to approve it.
+
+        Args:
+            path: Path of the file being written.
+            old: Its current text, or None for a new file.
+            new: The proposed text.
+
+        Returns:
+            At most one approval finding. Empty for new files, other paths and non-Python files.
+        """
+        if old is None or not path.endswith(".py"):
+            return []
+        if not any(fnmatch(path, pat) for pat in SECURITY_PATHS):
+            return []
+        is_test = path.startswith("tests/")
+        pattern = _ASSERT_LINE if is_test else _REJECT_LINE
+        before = sum(1 for ln in old.splitlines() if pattern.match(ln))
+        after = sum(1 for ln in new.splitlines() if pattern.match(ln))
+        if after >= before:
+            return []
+        what = "assertions" if is_test else "raise/return False branches"
+        return [Finding("security-weakened", Severity.REQUIRE_APPROVAL, path,
+                        f"{before - after} {what} removed from a security-relevant file")]
 
     def scan_content(self, path: str, content: str) -> list[Finding]:
         """Scan file content for credentials and, in Python files, dangerous code and imports.

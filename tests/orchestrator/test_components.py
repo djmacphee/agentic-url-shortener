@@ -401,3 +401,20 @@ def test_cli_status_and_approve_use_persisted_graph(
         rec = state.stage("r-cli", "custom_impl")
         dec = state.latest_decision("r-cli", "custom_impl", rec.input_hash or "", "policy_approval")
     assert dec is not None and dec["payload"]["approved"] is True and dec["actor"] == "human:alice"
+
+
+def test_policy_escalates_weakened_validators_and_tests() -> None:
+    """Removing raise branches from validators or asserts from tests needs human approval."""
+    p = PolicyEngine(load_project("shortener").policy_config())
+    old = {"shortener/services/url_validation.py": "def v(u):\n    if bad:\n        raise E()\n",
+           "tests/test_a.py": "def test_a():\n    assert 1\n    assert 2\n"}
+    new = [FileChange(path="shortener/services/url_validation.py", content="def v(u):\n    pass\n"),
+           FileChange(path="tests/test_a.py", content="def test_a():\n    assert 1\n")]
+    f = p.check_changes(new, existing=old.get)
+    assert [x.path for x in f if x.rule == "security-weakened"] == [c.path for c in new]
+    assert all(x.severity == Severity.REQUIRE_APPROVAL for x in f if x.rule == "security-weakened")
+    # Adding checks, new files, other paths and omitting `existing` raise nothing.
+    stronger = [FileChange(path="tests/test_a.py", content=old["tests/test_a.py"] + "    assert 3\n")]
+    assert "security-weakened" not in _rules(p.check_changes(stronger, existing=old.get))
+    assert "security-weakened" not in _rules(p.check_changes(new, existing=lambda _p: None))
+    assert "security-weakened" not in _rules(p.check_changes(new))
