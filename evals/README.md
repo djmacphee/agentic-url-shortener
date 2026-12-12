@@ -31,7 +31,9 @@ bash evals/compare-models.sh
 bash evals/compare-models.sh 'sonnet 5.5' 'sol 6.2' --scenario brownfield
 ```
 
-Comparison defaults to Sonnet and Sol. A family without a version selects the newest version in
+With API keys, comparison defaults to Sonnet and OpenAI's Sol. The reported results did not use this
+path: they compare Sonnet and Opus through the Claude CLI (see "Run through the Claude CLI" below).
+A family without a version selects the newest version in
 the provider's model list for your key. A family and version selects that version. The launchers
 also accept exact model IDs such as `openai:gpt-6.2-sol` and `anthropic:claude-sonnet-5-5` without a
 model-list request. `bash evals/run-model.sh replay` runs the recorded baseline without a key.

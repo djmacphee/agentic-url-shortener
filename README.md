@@ -25,6 +25,29 @@ requirements ∥ codebase_index → clarify? → design → schema_approval? →
 - Provider-agnostic agents: deterministic **replay** by default (no API key needed), Claude or
   OpenAI live.
 
+## Start here
+
+This is a private submission for Schwab. You need **Python 3.15+**, **git** and **Bash** (Git Bash
+or Cygwin on Windows). Do the one-time setup in [Quick start](#quick-start-local), then:
+
+| Goal | Command |
+|---|---|
+| **See everything in one place** | `bash scripts/run_dashboard.sh` then open http://localhost:8011 |
+| Run the URL shortener on its own | `bash scripts/run_shortener.sh` then open http://localhost:8000 |
+| Run all the tests | `python -m pytest` |
+| Run one scenario end to end | `python -m orchestrator run greenfield` |
+
+**The dashboard is the best way to review this work.** It puts the documentation, the demo runs
+and the architecture in one place: the shortener itself, every orchestrator run with its audit
+trail and diagram, this repository's branch status, the architecture and docs pages, and the test
+plan with the latest evaluation result. `scripts/run_dashboard.sh` activates `.venv`, runs the
+greenfield scenario once if there are no runs yet (replay mode, no API key), and starts both the
+dashboard and the shortener.
+
+Then read, in this order: [Engineering summary](docs/ENGINEERING_SUMMARY.md) (plan, decisions,
+how this maps to the assignment), [Architecture](docs/ARCHITECTURE.md),
+[Scenarios](docs/SCENARIOS.md), and the [evaluation report](docs/EVALUATION_REPORT.md).
+
 ## Quick start (local)
 
 Requires **Python 3.15+** and **git**.
@@ -179,9 +202,18 @@ needs recorded responses in `scenarios/recorded/<id>/<stage>/`; create them with
 
 ### Model evaluation
 
-Run `python -m evals` for the replay baseline or `bash evals/compare-models.sh` to compare the latest
-Sonnet and Sol available to your API keys. The [evaluation guide](evals/README.md) covers single-model
-runs, pinned versions, and the independent API checks used for all three scenarios.
+Run `python -m evals` for the replay baseline. The reported live results compare **Sonnet and
+Opus through the Claude CLI** (a Claude login, no API key):
+
+```bash
+bash evals/compare-models.sh --cli
+```
+
+The harness can also call the Anthropic and OpenAI APIs with `ANTHROPIC_API_KEY` and
+`OPENAI_API_KEY` (`bash evals/compare-models.sh` compares Sonnet and OpenAI's Sol by default). Those
+API-key paths are implemented but were not used for the reported results. The
+[evaluation guide](evals/README.md) covers single-model runs, pinned versions, and the independent
+API checks used for all three scenarios.
 
 ## Repository layout
 
@@ -194,7 +226,7 @@ agents/         roles.py (agent prompts) · schemas.py (I/O contracts) · llm/ (
 shortener/      FastAPI service: api/ · services/ · middleware/ · models.py · schemas.py
 dashboard/      read-only run viewer
 scenarios/      *.yaml scenario definitions · recorded/ replay fixtures
-scripts/        build_fixtures.py · export_openapi.py
+scripts/        run_dashboard.sh · run_shortener.sh · build_fixtures.py · export_openapi.py
 tests/          shortener/ · orchestrator/ · e2e/
 docs/           ARCHITECTURE · SCENARIOS · ENGINEERING_SUMMARY · RISKS · adr/ · LANGGRAPH_COMPARISON
 ```
@@ -209,15 +241,19 @@ docs/           ARCHITECTURE · SCENARIOS · ENGINEERING_SUMMARY · RISKS · adr
 - [Brief (paraphrased)](docs/BRIEF.md) · [OpenAPI contract](docs/openapi.json)
 - [Coding standard](docs/CODING_STANDARD.md): documentation, typing, errors, tests; `make lint` enforces the docstring rules and `make docs` builds the API reference
 
-## Optional hosted demo (Render)
+## Hosted deployment (not done, by design)
 
-`render.yaml` deploys **only the URL shortener** (with Render Postgres). The orchestrator, and
-anything that calls a model with an API key, stays local by design. Render's free tier sleeps
-when idle, so the first request after a pause is slow.
+I did not deploy this. A hosted demo is overkill for a private prototype, and it would need a new
+domain and about 30 minutes. What *is* demonstrated is the deploy flow itself, locally:
+`python -m orchestrator run greenfield --deploy` (staging, approval, canary, automatic rollback).
+
+`render.yaml` is kept as the next step: it would deploy **only the URL shortener** (with Render
+Postgres). It has not been run. The orchestrator, and anything that calls a model, stays local by
+design. The `Dockerfile` likewise builds only the shortener.
 
 ## Testing approach
 
-149 tests, 90% line coverage, run in CI on Python 3.15 together with ruff, docstring checks,
+152 tests (unit, API integration, engine behaviour, end-to-end scenarios), 90% line coverage, run in CI on Python 3.15 together with ruff, docstring checks,
 mypy and a check that fixtures have not drifted from the reference code. An independent multi-model
 evaluation harness (`python -m evals`) also runs all three scenarios against live models and
 verifies generated services with an external HTTP contract suite. Details, limitations and
