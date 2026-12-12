@@ -137,9 +137,11 @@ def _page(title: str, body: str, active: str = "runs") -> HTMLResponse:
         "mermaid.initialize({startOnLoad:false,theme:'base',themeVariables:{primaryColor:"
         "'#e0e7ff',primaryBorderColor:'#4f46e5',lineColor:'#6366f1'}});"
         "const md=document.querySelectorAll('script[type=\"text/markdown\"]');"
-        "if(md.length){const {marked}=await import("
-        "'https://cdn.jsdelivr.net/npm/marked@12/lib/marked.esm.js');"
-        "md.forEach(s=>{const a=s.parentElement;a.innerHTML=marked.parse(s.textContent);"
+        "if(md.length){const [{marked},{default:DOMPurify}]=await Promise.all(["
+        "import('https://cdn.jsdelivr.net/npm/marked@12/lib/marked.esm.js'),"
+        "import('https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.es.mjs')]);"
+        "md.forEach(s=>{const a=s.parentElement;"
+        "a.innerHTML=DOMPurify.sanitize(marked.parse(s.textContent));"
         "a.querySelectorAll('pre>code.language-mermaid').forEach(c=>{"
         "const p=c.parentElement;p.className='mermaid';p.textContent=c.textContent;});});}"
         "await mermaid.run({querySelector:'.mermaid'});")
@@ -177,13 +179,14 @@ def index() -> HTMLResponse:
     Returns:
         The runs page.
     """
-    state = StateStore(runs_root() / "orchestrator.db")
+    with StateStore(runs_root() / "orchestrator.db") as state:
+        runs = state.list_runs()
     agg = aggregate(runs_root())
     rows = "".join(
         f"<tr><td><a href='/runs/{html.escape(r.run_id)}'>{html.escape(r.run_id)}</a></td>"
         f"<td>{html.escape(r.scenario)}</td><td>{r.status}</td>"
         f"<td>{html.escape(r.created_at[:19])}</td></tr>"
-        for r in state.list_runs())
+        for r in runs)
     body = ("<h1>Orchestrator runs</h1>"
             + _kpis(agg, ["runs", "run_success_rate", "total_retries", "total_rollbacks",
                           "total_fallbacks", "mean_mttr_seconds", "mean_active_latency_seconds"])
@@ -308,16 +311,17 @@ def run_detail(run_id: str) -> HTMLResponse:
     Raises:
         HTTPException: 404 when the run is unknown.
     """
-    state = StateStore(runs_root() / "orchestrator.db")
-    try:
-        run = state.get_run(run_id)
-    except KeyError as exc:
-        raise HTTPException(404, "unknown run") from exc
+    with StateStore(runs_root() / "orchestrator.db") as state:
+        try:
+            run = state.get_run(run_id)
+        except KeyError as exc:
+            raise HTTPException(404, "unknown run") from exc
+        stages = state.stages(run_id)
+        statuses = state.statuses(run_id)
     audit_path = runs_root() / run_id / "audit.jsonl"
     entries = read_entries(audit_path)
     chain = verify(audit_path)
     metrics = run_metrics(entries)
-    stages = state.stages(run_id)
     # The graph persisted with the run: it shows exactly the workflow that executed.
     graph = Graph(Stage.from_dict(d) for d in run.config["graph"].values())
 
@@ -342,7 +346,7 @@ def run_detail(run_id: str) -> HTMLResponse:
         f"<p>{html.escape(run.requirement)}</p>"
         + _kpis(metrics, ["first_pass_success_rate", "retries", "rollbacks", "fallbacks",
                           "reworks", "replanned_stages", "mttr_seconds", "active_latency_seconds"])
-        + f"<h2>Workflow</h2><pre class='mermaid'>{graph.to_mermaid(state.statuses(run_id))}</pre>"
+        + f"<h2>Workflow</h2><pre class='mermaid'>{graph.to_mermaid(statuses)}</pre>"
         + "<h2>Stages</h2><table><tr><th>Stage</th><th>Status</th><th>Attempts</th>"
           f"<th>Reworks</th><th>Commit</th><th>Error</th></tr>{stage_rows}</table>"
         + (f"<h2>Release report</h2><pre>{html.escape(report)}</pre>" if report else "")

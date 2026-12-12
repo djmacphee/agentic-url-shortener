@@ -242,9 +242,10 @@ class DesignAgent(Agent):
     name, schema = "design_agent", DesignDoc
     system = """Role: software architect. Produce a design that satisfies every acceptance
 criterion. For existing code, name the impacted modules exactly as they appear in the codebase
-index (dotted module names). List API and schema changes explicitly. Break the work into tasks
-owned by implement/tests/docs. Identify risks with mitigations, and the alternatives you
-rejected."""
+index (dotted module names). List API and schema changes explicitly and populate `api_contracts`
+with exact HTTP methods, paths, status codes and fields so parallel implement and test stages stay
+aligned. Break the work into tasks owned by implement/tests/docs. Identify risks with mitigations,
+and the alternatives you rejected."""
 
     def prompt(self, ctx: StageContext) -> str:
         """Build the prompt for the design stage.
@@ -321,7 +322,7 @@ test file you change."""
         """Build the prompt for the test-writing stage.
 
         Args:
-            ctx: Stage context; uses the requirements, design, feedback and current tests.
+            ctx: Stage context; uses the requirements, design, lineage, feedback and current tests.
 
         Returns:
             The prompt text.
@@ -330,7 +331,7 @@ test file you change."""
             _section("Requirement specification", ctx.upstream.get("requirements"))
             + _clarifications(ctx)
             + _section("Design", ctx.upstream.get("design"))
-            + _feedback(ctx)
+            + _lineage(ctx) + _feedback(ctx)
             + "\n## Current tests\n" + _files(ctx, ("tests/",))
             + "\nReturn the test change set."
         )
@@ -347,7 +348,7 @@ README.md."""
         """Build the prompt for the documentation stage.
 
         Args:
-            ctx: Stage context; uses the requirements, design, feedback and current docs.
+            ctx: Stage context; uses the requirements, design, lineage, feedback and current docs.
 
         Returns:
             The prompt text.
@@ -356,6 +357,7 @@ README.md."""
             _section("Requirement specification", ctx.upstream.get("requirements"))
             + _clarifications(ctx)
             + _section("Design", ctx.upstream.get("design"))
+            + _lineage(ctx)
             + "\n## Current docs\n" + _files(ctx, ("docs/", "README.md"))
             + _feedback(ctx) + "\nReturn the documentation change set."
         )

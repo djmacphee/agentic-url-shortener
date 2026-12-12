@@ -110,13 +110,12 @@ and count refused attempts*.
 ```
 replan #1  invalidated: [requirements]          reused: [codebase_index]   pending re-check: [clarify, design]
 replan #2  invalidated: [clarify, design]       (requirements output changed)
-replan #3  invalidated: [schema_approval, docs] (design output changed; docs' commit rolled back)
 ```
 * Only stale work re-runs. `codebase_index` does not depend on the requirement, so it is reused.
+* Downstream stages (`schema_approval`, `docs`) wait until every transitive ancestor is satisfied,
+  so they never run speculatively against the outdated design while `requirements` is replanning.
 * The clarification is asked again because its inputs changed (approvals and answers are tied
   to the version of the work they were given for).
-* Docs had already been written against the old design, so its commit was rolled back and
-  regenerated.
 
 ### Policy guardrail in action
 * Implement attempt 1 added a "reachability probe" calling `httpx.head(url, verify=False)`.

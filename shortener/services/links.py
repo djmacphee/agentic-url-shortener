@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -17,6 +18,7 @@ from shortener.services.codes import generate_code, is_reserved
 from shortener.services.url_validation import validate_target_url
 
 MAX_CODE_ATTEMPTS = 5
+MAX_HEADER_LEN = 512
 
 
 class LinkError(Exception):
@@ -93,19 +95,82 @@ def _normalise_expiry(expires_at: datetime | None) -> datetime | None:
     return expires_at
 
 
+def _effective_blocked_hosts(settings: Settings) -> frozenset[str]:
+    """Return blocked hosts plus the service's own base URL host to prevent redirect loops.
+
+    Args:
+        settings: Service settings supplying `blocked_hosts` and `base_url`.
+
+    Returns:
+        Lower-case set of hostnames that must not be shortened.
+    """
+    base_host = (urlsplit(settings.base_url).hostname or "").lower()
+    return settings.blocked_hosts | ({base_host} if base_host else frozenset())
+
+
+def _generate_candidates(code_length: int) -> list[str]:
+    """Generate up to MAX_CODE_ATTEMPTS non-reserved random candidate codes.
+
+    Args:
+        code_length: Length of each generated code.
+
+    Returns:
+        List of candidate codes that do not collide with reserved route names.
+    """
+    candidates: list[str] = []
+    for _ in range(MAX_CODE_ATTEMPTS * 4):
+        code = generate_code(code_length)
+        if not is_reserved(code):
+            candidates.append(code)
+            if len(candidates) == MAX_CODE_ATTEMPTS:
+                break
+    return candidates
+
+
+def _resolve_idempotent(
+    session: Session, idempotency_key: str, req_hash: str
+) -> Link | None:
+    """Look up an earlier idempotent request and return its link if still present.
+
+    Args:
+        session: Open database session.
+        idempotency_key: Client-supplied Idempotency-Key header value.
+        req_hash: SHA-256 of the current request payload.
+
+    Returns:
+        The previously created link, or None when the key has not been recorded (or its
+        orphaned record was removed).
+
+    Raises:
+        IdempotencyConflictError: The key was used earlier with a different request body.
+    """
+    prior = session.get(IdempotencyRecord, idempotency_key)
+    if prior is None:
+        return None
+    if prior.request_hash != req_hash:
+        raise IdempotencyConflictError("Idempotency-Key reused with a different request")
+    link = session.scalar(select(Link).where(Link.code == prior.link_code))
+    if link is None:
+        session.delete(prior)
+        session.flush()
+        return None
+    return link
+
+
 def create_link(
     session: Session, payload: LinkCreate, settings: Settings, idempotency_key: str | None = None
 ) -> tuple[Link, bool]:
     """Create a short link, or return the existing one for a repeated idempotent request.
 
     The target URL is validated before anything is written. Without a custom alias, random
-    codes are tried up to MAX_CODE_ATTEMPTS times until one is unused. The session is
-    committed on success.
+    non-reserved codes are tried up to MAX_CODE_ATTEMPTS times until one is unused. Concurrent
+    duplicate idempotency keys resolve safely to the winning link (or 422 on body conflict).
+    The session is committed on success.
 
     Args:
         session: Open database session.
         payload: The validated request body.
-        settings: Service settings (code length, URL limit, blocked hosts).
+        settings: Service settings (code length, URL limit, blocked hosts, base URL).
         idempotency_key: Optional key. A repeat with the same body returns the first link.
 
     Returns:
@@ -113,25 +178,22 @@ def create_link(
         request with the same idempotency key.
 
     Raises:
-        IdempotencyConflictError: The key was used earlier with a different body.
         AliasTakenError: The custom alias is reserved or already in use.
         LinkError: The expiry is not in the future, or no unique code could be allocated.
+        IntegrityError: The idempotency record could not be stored and no earlier link won.
 
-    An `UnsafeURLError` from URL validation also propagates when the target is not an allowed
-    http(s) address.
+    An `IdempotencyConflictError` is raised when the key was used earlier with a different body,
+    and an `UnsafeURLError` from URL validation when the target is not an allowed http(s) address.
     """
     req_hash = _request_hash(payload)
     if idempotency_key:
-        prior = session.get(IdempotencyRecord, idempotency_key)
-        if prior is not None:
-            if prior.request_hash != req_hash:
-                raise IdempotencyConflictError("Idempotency-Key reused with a different request")
-            link = session.scalar(select(Link).where(Link.code == prior.link_code))
-            if link is not None:
-                return link, False
+        existing = _resolve_idempotent(session, idempotency_key, req_hash)
+        if existing is not None:
+            return existing, False
 
+    blocked_hosts = _effective_blocked_hosts(settings)
     target = validate_target_url(
-        payload.url, max_length=settings.max_url_length, blocked_hosts=settings.blocked_hosts
+        payload.url, max_length=settings.max_url_length, blocked_hosts=blocked_hosts
     )
     expires_at = _normalise_expiry(payload.expires_at)
 
@@ -140,7 +202,7 @@ def create_link(
             raise AliasTakenError("alias is reserved")
         candidates = [payload.custom_alias]
     else:
-        candidates = [generate_code(settings.code_length) for _ in range(MAX_CODE_ATTEMPTS)]
+        candidates = _generate_candidates(settings.code_length)
 
     for code in candidates:
         link = Link(code=code, target_url=target, expires_at=expires_at)
@@ -154,6 +216,14 @@ def create_link(
             session.add(
                 IdempotencyRecord(key=idempotency_key, request_hash=req_hash, link_code=code)
             )
+            try:
+                session.flush()
+            except IntegrityError:
+                session.rollback()
+                winner = _resolve_idempotent(session, idempotency_key, req_hash)
+                if winner is not None:
+                    return winner, False
+                raise
         session.commit()
         return link, True
 
@@ -206,15 +276,20 @@ def record_click(
 ) -> None:
     """Record a click and bump the link's counter in one atomic SQL update.
 
-    The counter is incremented in SQL, so concurrent clicks cannot lose updates. The session
-    is committed.
+    The counter is incremented in SQL, so concurrent clicks cannot lose updates. Long header
+    values are truncated to `MAX_HEADER_LEN` so strict database backends (such as Postgres) do
+    not fail redirects with a length error. The session is committed.
 
     Args:
         session: Open database session.
         link: The link that was followed.
-        referrer: Referer header value; an empty value is stored as None.
-        user_agent: User-Agent header value, or None.
+        referrer: Referer header value; empty becomes None and values over 512 chars are trimmed.
+        user_agent: User-Agent header value, or None; values over 512 chars are trimmed.
     """
+    if referrer is not None:
+        referrer = referrer[:MAX_HEADER_LEN]
+    if user_agent is not None:
+        user_agent = user_agent[:MAX_HEADER_LEN]
     session.add(Click(link_id=link.id, referrer=(referrer or None), user_agent=user_agent))
     session.execute(
         update(Link).where(Link.id == link.id).values(click_count=Link.click_count + 1)

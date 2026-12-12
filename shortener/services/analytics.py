@@ -25,7 +25,13 @@ def link_stats(session: Session, link: Link, top_n: int = 5) -> LinkStats:
     Returns:
         The totals, the clicks per day (oldest first) and the top referrers.
     """
-    day_col = func.date(Click.ts)
+    bind = session.get_bind()
+    ts_expr = (
+        func.timezone("UTC", Click.ts)
+        if bind is not None and bind.dialect.name == "postgresql"
+        else Click.ts
+    )
+    day_col = func.date(ts_expr)
     daily_rows = session.execute(
         select(day_col, func.count())
         .where(Click.link_id == link.id)

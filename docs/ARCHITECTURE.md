@@ -109,10 +109,10 @@ human stage?                -> stored decision for this input hash?  else ask ga
 attempt loop (primary handler, then fallback once):
     handler(ctx)            -> agent proposes {output, file changes, decisions}
     policy check            -> BLOCK: attempt fails, findings become feedback (nothing touches disk)
+    policy escalation?      -> human approval before anything touches disk (or pause, preserving lineage)
     apply + commit          -> snapshot on branch agent/<run>
     exit gates              -> fail: reset to pre-stage SHA (rollback), retry with feedback,
                                        or rework the upstream stage
-    policy escalation?      -> human approval of this specific change (or pause)
     transient error         -> exponential backoff, retry
     permanent error         -> straight to fallback
 success -> SUCCEEDED, output hash stored, decisions written to the audit log with their sources
@@ -135,7 +135,7 @@ success -> SUCCEEDED, output hash stored, decisions written to the audit log wit
 | **Workspace isolation** | `orchestrator/gitops.py` | Each run works on branch `agent/<run-id>` in a fresh repo or a `git worktree`. `main` moves only when `merge` runs, after release approval |
 | **Change scope** | `Stage.allowed_paths` + policy | `implement` may touch only the project's packages (`shortener/` by default) and `requirements.txt`, `tests` only `tests/`, `docs` only `docs/` or the README. Orchestrator, project-settings and CI files are protected, and a project file can only add rules |
 | **Fixed rules per run** | `Engine.create_run` | The project settings are saved with the run and written to the audit log. A resume uses the saved copy |
-| **Security guardrails** | `orchestrator/policy.py` | Secrets, dangerous constructs (`eval`, `shell=True`, `verify=False`…), dependency allowlist, path traversal |
+| **Security guardrails** | `orchestrator/policy.py` | Secrets, dangerous constructs (`eval`, `shell=True`, `verify=False`… — blocking in tests too), blocked risky stdlib (`subprocess`, `socket`, `ctypes`, `pty`), dependency allowlist, path traversal |
 | **Change control** | policy `REQUIRE_APPROVAL` | Config, deploy or dependency files, test deletion and very large diffs escalate to a human |
 | **Human checkpoints** | `clarify`, `schema_approval`, `release_approval` | Decisions are keyed by the stage's input hash: an approval does not survive a re-plan |
 | **Scrubbed execution** | `orchestrator/runners.py` | Tests run with credential-like environment variables removed |
@@ -162,9 +162,10 @@ requirement text, for `requirements`]). On every loop, a finished stage whose in
 longer matches is invalidated. The results:
 
 * An **amended requirement** (`orch amend`, or a scripted stakeholder event) invalidates only
-  `requirements`. Its dependents are re-checked once it re-runs. If a re-run produces the
-  **same output, its dependents are reused**. `codebase_index` never depends on the requirement,
-  so it is always reused.
+  `requirements`. Downstream stages wait until every transitive ancestor is satisfied (so they do
+  not run speculatively against stale outputs) and are re-checked lazily once the ancestor
+  finishes. If a re-run produces the **same output, its dependents are reused**. `codebase_index`
+  never depends on the requirement, so it is always reused.
 * Invalidating a stage that changed code triggers a workspace rebuild: reset to base, then
   re-apply every still-valid stage's changes in order (logged as `rollback`).
 * Human decisions are keyed by input hash, so changed work needs fresh approval.

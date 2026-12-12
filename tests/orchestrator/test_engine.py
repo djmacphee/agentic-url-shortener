@@ -25,6 +25,11 @@ from orchestrator.types import (
 )
 
 
+def _policy() -> PolicyEngine:
+    """Return the policy engine with the URL shortener project's rules."""
+    return PolicyEngine(load_project("shortener").policy_config())
+
+
 class Script:
     """Handlers whose behaviour per invocation is scripted.
 
@@ -60,7 +65,7 @@ def make_engine(tmp_path: Path, stages: list[Stage], script: Script, gateway=Non
                                                                  if s.fallback}
     state = StateStore(tmp_path / "orchestrator.db")
     engine = Engine(graph, {n: script.handler(n) for n in names}, {}, state,
-                    gateway or ScriptedGateway(), PolicyEngine(),
+                    gateway or ScriptedGateway(), _policy(),
                     EngineConfig(runs_root=tmp_path, backoff_scale=0, **cfg))
     engine.create_run("r1", "test", "do the thing", baseline={"README.md": "x\n"})
     return engine, state
@@ -263,8 +268,101 @@ def test_engine_refuses_unregistered_handlers(tmp_path: Path, missing: str) -> N
     """The engine refuses to start when a stage names a handler that is not registered."""
     with pytest.raises(ValueError, match="no handler"):
         Engine(Graph([Stage("a", missing)]), {}, {}, StateStore(tmp_path / "s.db"),
-               ScriptedGateway(), PolicyEngine(), EngineConfig(runs_root=tmp_path))
+               ScriptedGateway(), _policy(), EngineConfig(runs_root=tmp_path))
 
+
+def test_lazy_replan_waits_for_invalidated_ancestor_before_running_downstream(
+    tmp_path: Path,
+) -> None:
+    """Downstream stages do not run on stale outputs while an ancestor is being replanned."""
+    script = Script({})
+    stages = [
+        Stage("req", "req", reads_requirement=True),
+        Stage("design", "design", deps=("req",)),
+        Stage("docs", "docs", deps=("design",)),
+    ]
+    events_cfg = [{"after_stage": "design", "text": "add counter", "actor": "reviewer"}]
+    engine, state = make_engine(tmp_path, stages, script, scripted_events=events_cfg)
+    assert run(engine) == RunStatus.SUCCEEDED
+    assert len(script.calls["req"]) == 2
+    assert len(script.calls["design"]) == 2
+    assert len(script.calls["docs"]) == 1  # never ran speculatively against design v1
+    assert state.stage("r1", "docs").output is not None
+
+
+def test_policy_escalation_defers_before_disk_and_preserves_lineage(tmp_path: Path) -> None:
+    """A deferred policy escalation never writes before approval and keeps decisions on resume."""
+    impl = lambda ctx: StageResult(  # noqa: E731
+        output={"summary": "update config"},
+        changes=[FileChange(path="shortener/config.py", content="TIMEOUT = 5\n")],
+        rationale="Add timeout setting",
+        decisions=["Default timeout to 5 seconds"],
+    )
+    script = Script({"impl": [impl]})
+    stages = [Stage("impl", "impl", mutates_workspace=True, allowed_paths=("shortener/",))]
+    engine, state = make_engine(tmp_path, stages, script, gateway=DeferredGateway())
+    assert run(engine) == RunStatus.PAUSED
+    rec = state.stage("r1", "impl")
+    assert rec.status == StageStatus.AWAITING_APPROVAL
+    assert rec.commit_sha is None
+    assert not (engine.ws.root / "shortener" / "config.py").exists()
+
+    state.record_decision("r1", "impl", rec.input_hash or "", "policy_approval",
+                          {"approved": True}, "human:alice", "reviewed")
+    assert run(engine) == RunStatus.SUCCEEDED
+    assert (engine.ws.root / "shortener" / "config.py").read_text() == "TIMEOUT = 5\n"
+    entries = read_entries(tmp_path / "r1" / "audit.jsonl")
+    decisions = [e["data"]["decision"] for e in entries if e["event"] == "decision"]
+    assert "Default timeout to 5 seconds" in decisions
+    succeeded = [e for e in entries if e["event"] == "stage_succeeded" and e["stage"] == "impl"]
+    assert succeeded[0]["data"]["rationale"] == "Add timeout setting"
+
+
+def test_policy_escalation_rejection_preserves_parallel_sibling_commit(tmp_path: Path) -> None:
+    """Rejecting one stage's policy escalation never discards a parallel sibling's commit."""
+    impl = lambda ctx: StageResult(  # noqa: E731
+        output={"summary": "cfg"},
+        changes=[FileChange(path="shortener/config.py", content="X = 1\n")],
+    )
+    tests = lambda ctx: StageResult(  # noqa: E731
+        output={"summary": "tests"},
+        changes=[FileChange(path="tests/test_ok.py", content="def test_ok(): assert True\n")],
+    )
+    script = Script({"impl": [impl], "tests": [tests]})
+    stages = [
+        Stage("impl", "impl", mutates_workspace=True, allowed_paths=("shortener/",)),
+        Stage("tests", "tests", mutates_workspace=True, allowed_paths=("tests/",)),
+    ]
+    gw = ScriptedGateway(reject_stages=frozenset({"impl"}))
+    engine, state = make_engine(tmp_path, stages, script, gateway=gw)
+    assert run(engine) == RunStatus.FAILED
+    assert state.stage("r1", "impl").status == StageStatus.FAILED
+    assert state.stage("r1", "tests").status == StageStatus.SUCCEEDED
+    assert not (engine.ws.root / "shortener" / "config.py").exists()
+    assert (engine.ws.root / "tests" / "test_ok.py").exists()
+
+
+def test_design_exit_gate_retries_invalid_task_plan(tmp_path: Path) -> None:
+    """A cyclic task decomposition fails valid_task_plan and retries with feedback."""
+    bad = lambda ctx: StageResult(output={"tasks": [  # noqa: E731
+        {"id": "T1", "title": "a", "owner_stage": "implement", "depends_on": ["T2"]},
+        {"id": "T2", "title": "b", "owner_stage": "tests", "depends_on": ["T1"]},
+        {"id": "T3", "title": "c", "owner_stage": "docs", "depends_on": []},
+    ]})
+    good = lambda ctx: StageResult(output={  # noqa: E731
+        "saw_feedback": ctx.feedback is not None,
+        "tasks": [
+            {"id": "T1", "title": "a", "owner_stage": "implement", "depends_on": []},
+            {"id": "T2", "title": "b", "owner_stage": "tests", "depends_on": ["T1"]},
+            {"id": "T3", "title": "c", "owner_stage": "docs", "depends_on": []},
+        ],
+    })
+    script = Script({"design": [bad, good]})
+    engine, state = make_engine(
+        tmp_path, [Stage("design", "design", exit_gates=("valid_task_plan",))], script
+    )
+    assert run(engine) == RunStatus.SUCCEEDED
+    assert state.stage("r1", "design").output["saw_feedback"] is True
 
 def test_clarification_answers_survive_a_replan_that_skips_clarify(tmp_path: Path) -> None:
     """After an amendment, every agent still sees the answers given before it."""

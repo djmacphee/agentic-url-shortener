@@ -74,3 +74,32 @@ def test_test_plan_page_shows_plan_and_latest_eval(
     assert "OLD" not in page and "contract.txt" not in page
     assert "/test-plan" in client.get("/repo").text  # menu entry
     assert client.get("/docs/test-plan").status_code == 200
+
+
+def test_dashboard_sanitizes_markdown_and_caches_doc_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Markdown views sanitize rendered HTML via DOMPurify and cache repo doc metadata."""
+    from dashboard import repo
+    from dashboard.app import app
+
+    page = TestClient(app).get("/docs/architecture").text
+    assert "DOMPurify.sanitize(marked.parse(" in page
+
+    repo._DOCS_CACHE = None
+    git_calls = 0
+    orig_git = repo._git
+
+    def counting_git(*args: str) -> tuple[int, str]:
+        """Count calls to git while delegating to the real helper."""
+        nonlocal git_calls
+        git_calls += 1
+        return orig_git(*args)
+
+    monkeypatch.setattr(repo, "_git", counting_git)
+    first = repo.collect_docs()
+    calls_after_first = git_calls
+    second = repo.collect_docs()
+    assert first and len(first) == len(second)
+    assert calls_after_first > 0
+    assert git_calls == calls_after_first  # second call served from mtime cache

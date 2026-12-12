@@ -358,26 +358,40 @@ def _doc_summary(text: str) -> str:
     return re.sub(r"[*`]", "", " ".join(para))[:260]
 
 
+_DOCS_CACHE: tuple[tuple[tuple[str, int], ...], list[Doc]] | None = None
+
+
 def collect_docs() -> list[Doc]:
     """List the README, the test plan and every markdown file under docs/ and docs/adr/.
 
-    Runs `git log` for each file to find its last update.
+    Runs `git log` for each file to find its last update. Results are cached against the
+    set of file paths and modification times so repeated page renders avoid re-spawning
+    `git log` subprocesses while still reflecting edits immediately.
 
     Returns:
         The documents, with the README first.
     """
+    global _DOCS_CACHE
+    paths = [
+        p for p in sorted(
+            [*DOCS.glob("*.md"), *DOCS.glob("adr/*.md"), ROOT / "README.md", TEST_PLAN],
+            key=lambda p: (p.parent != ROOT, p.parent.name != "docs", str(p)),
+        )
+        if p.exists()
+    ]
+    fingerprint = tuple((p.relative_to(ROOT).as_posix(), p.stat().st_mtime_ns) for p in paths)
+    if _DOCS_CACHE is not None and _DOCS_CACHE[0] == fingerprint:
+        return list(_DOCS_CACHE[1])
     docs = []
-    for p in sorted([*DOCS.glob("*.md"), *DOCS.glob("adr/*.md"), ROOT / "README.md", TEST_PLAN],
-                    key=lambda p: (p.parent != ROOT, p.parent.name != "docs", str(p))):
-        if not p.exists():
-            continue
+    for p in paths:
         text = p.read_text(encoding="utf-8")
         title = next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ")), p.stem)
         status = m.group(1) if (m := re.search(r"\*\*Status:\*\*\s*(\w+)", text)) else ""
         rel = p.relative_to(ROOT).as_posix()
         _, updated = _git("log", "-1", "--format=%cs", "--", rel)
         docs.append(Doc(rel, title, _doc_summary(text), len(text.splitlines()), updated, status))
-    return docs
+    _DOCS_CACHE = (fingerprint, docs)
+    return list(docs)
 
 
 def latest_eval_summary(evals_dir: Path) -> tuple[str, str] | None:

@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS human_decisions (
     run_id TEXT NOT NULL,
     stage_id TEXT NOT NULL,
     input_hash TEXT NOT NULL,
-    kind TEXT NOT NULL,            -- approval | input
+    kind TEXT NOT NULL,            -- approval | policy_approval | input
     payload TEXT NOT NULL,         -- {"approved": bool} or {"answers": {...}}
     actor TEXT NOT NULL,
     reason TEXT,
@@ -188,6 +188,24 @@ class StateStore:
     def close(self) -> None:
         """Close the database connection."""
         self._conn.close()
+
+    def __enter__(self) -> StateStore:
+        """Return this store when entering a context manager.
+
+        Returns:
+            This ``StateStore`` instance.
+        """
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        """Close the database connection on exiting a context manager.
+
+        Args:
+            exc_type: Exception class, if the block raised. Unused.
+            exc: Exception instance, if the block raised. Unused.
+            traceback: Traceback, if the block raised. Unused.
+        """
+        self.close()
 
     # --- runs -------------------------------------------------------------------------------
     def create_run(

@@ -38,6 +38,8 @@ def test_valid_urls(url: str) -> None:
 
 @pytest.mark.parametrize("url", ["", "example.com", "data:text/html,hi", "http://192.168.1.1",
                                  "http://[::1]/", "http://169.254.169.254/latest",
+                                 "http://0.0.0.0/", "http://[::]/", "http://100.64.0.1/",
+                                 "http://224.0.0.1/", "http://[::ffff:127.0.0.1]/",
                                  "http://a.internal/", "https://exa mple.com",
                                  "http://x" + "a" * 3000])
 def test_invalid_urls(url: str) -> None:
@@ -57,3 +59,29 @@ def test_token_bucket_refills_over_time() -> None:
     now[0] += 1.0
     assert limiter.acquire("ip")[0]
     assert limiter.acquire("other-ip")[0]  # buckets are per client
+
+
+def test_token_bucket_evicts_idle_and_lru_buckets_at_cap() -> None:
+    """Bucket storage stays bounded by max_buckets, evicting idle clients first."""
+    now = [0.0]
+    limiter = TokenBucketLimiter(per_minute=60, clock=lambda: now[0], max_buckets=3)
+    for key in ("a", "b", "c"):
+        assert limiter.acquire(key)[0]
+    now[0] += 61.0  # all previous buckets are now fully refilled (idle)
+    assert limiter.acquire("d")[0]
+    assert list(limiter._buckets) == ["d"]
+
+    for i in range(10):
+        assert limiter.acquire(f"ip-{i}")[0]
+    assert len(limiter._buckets) <= 3
+
+
+def test_generate_candidates_skips_reserved_codes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Random code generation skips reserved path names even at short lengths."""
+    from shortener.services import links
+
+    seq = iter(["docs", "healthz", "ab12", "cd34", "ef56", "gh78", "ij90"])
+    monkeypatch.setattr(links, "generate_code", lambda length: next(seq))
+    cands = links._generate_candidates(4)
+    assert "docs" not in cands and "healthz" not in cands
+    assert cands == ["ab12", "cd34", "ef56", "gh78", "ij90"]
