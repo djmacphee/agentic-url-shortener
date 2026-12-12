@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from typing import NoReturn
 
 from agents.llm.provider import LLMRequest, T, parse_json_output
 from orchestrator.types import GateFailure, PermanentError, TransientError
@@ -38,6 +39,9 @@ class ClaudeCliProvider:
         model: The model alias or ID in use.
         timeout: Seconds to wait for one call.
         last_cost_usd: List-price cost of the most recent call, for information only.
+
+    Raises:
+        PermanentError: The `claude` command is not on PATH.
     """
     name = "claude-cli"
 
@@ -60,10 +64,12 @@ class ClaudeCliProvider:
         Returns:
             The validated instance of `schema`.
 
+        Other CLI errors, such as a missing login, are raised through `_fail` as a
+        `TransientError` (rate limit, overload) or a `PermanentError`.
+
         Raises:
-            TransientError: Timeout, rate limit, overload or a spawn failure.
-            PermanentError: Any other CLI error, such as a missing login.
-            GateFailure: The output was missing or did not match the schema.
+            TransientError: The call timed out or could not start.
+            GateFailure: The output was truncated, missing or did not match the schema.
         """
         cmd = [
             self.exe, "-p", "--model", self.model, "--output-format", "json",
@@ -86,11 +92,11 @@ class ClaudeCliProvider:
             payload = json.loads(done.stdout)
         except json.JSONDecodeError:
             detail = (done.stderr or done.stdout).strip()[:500]
-            raise self._error(f"exit {done.returncode}: {detail}") from None
+            self._fail(f"exit {done.returncode}: {detail}")
 
         self.last_cost_usd = payload.get("total_cost_usd")
         if payload.get("is_error") or done.returncode != 0:
-            raise self._error(str(payload.get("result") or payload.get("subtype") or "error"))
+            self._fail(str(payload.get("result") or payload.get("subtype") or "error"))
         if payload.get("stop_reason") == "max_tokens":
             raise GateFailure("schema_valid", "output truncated at max_tokens; be more concise")
         structured = payload.get("structured_output")
@@ -99,19 +105,21 @@ class ClaudeCliProvider:
         return parse_json_output(str(payload.get("result", "")), schema)
 
     @staticmethod
-    def _error(detail: str) -> TransientError | PermanentError:
-        """Classify a CLI failure as retryable or not.
+    def _fail(detail: str) -> NoReturn:
+        """Raise a CLI failure as a retryable or a permanent error.
+
+        A spent plan allowance is permanent and its message starts with USAGE_LIMIT_PREFIX.
 
         Args:
             detail: Error text from the CLI.
 
-        Returns:
-            A `TransientError` for rate limits, overload and timeouts, else a `PermanentError`.
-            A spent plan allowance is permanent and its message starts with USAGE_LIMIT_PREFIX.
+        Raises:
+            PermanentError: A spent plan allowance, or any error that is not a known transient one.
+            TransientError: A rate limit, overload or timeout.
         """
         if any(hint in detail.lower() for hint in _LIMIT_HINTS):
-            return PermanentError(f"{USAGE_LIMIT_PREFIX}{detail}")
+            raise PermanentError(f"{USAGE_LIMIT_PREFIX}{detail}")
         text = f"claude-cli: {detail}"
         if any(hint in detail.lower() for hint in _TRANSIENT_HINTS):
-            return TransientError(text)
-        return PermanentError(text)
+            raise TransientError(text)
+        raise PermanentError(text)
