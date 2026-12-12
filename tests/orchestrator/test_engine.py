@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -167,6 +168,39 @@ def test_rework_loop_sends_feedback_upstream(tmp_path: Path) -> None:
     assert len(script.calls["impl"]) == 2
     assert "1 failed" in state.stage("r1", "impl").output["feedback"]
     assert {"rework_requested", "rollback"} <= set(events(tmp_path))
+
+
+def test_last_rework_goes_to_the_fallback(tmp_path: Path) -> None:
+    """When the target cannot fix the failure, the fallback gets it, with its previous files."""
+    verdicts = iter([False, False, True])
+    check = lambda ctx: StageResult(output={"passed": next(verdicts), "summary": "1 failed"})  # noqa: E731
+
+    def author(path: str) -> Callable[[StageContext], StageResult]:
+        """Build a handler that writes one file and records the previous attempt it was given.
+
+        Args:
+            path: File the handler writes.
+
+        Returns:
+            The handler.
+        """
+        return lambda ctx: StageResult(
+            output={"previous": [c.path for c in ctx.previous]},
+            changes=[FileChange(path=path, content=f"v = {ctx.invocation}\n")])
+
+    script = Script({"impl": [author("src/a.py")], "tests": [author("src/b.py")],
+                     "check": [check]})
+    engine, state = make_engine(tmp_path, [
+        Stage("impl", "impl", mutates_workspace=True),
+        Stage("tests", "tests", mutates_workspace=True),
+        Stage("check", "check", deps=("impl", "tests"), exit_gates=("tests_pass",),
+              retry=RetryPolicy(max_attempts=1), rework_target="impl", max_rework=2,
+              rework_fallback="tests"),
+    ], script)
+    assert run(engine) == RunStatus.SUCCEEDED
+    assert len(script.calls["impl"]) == 2
+    assert len(script.calls["tests"]) == 2
+    assert state.stage("r1", "tests").output["previous"] == ["src/b.py"]
 
 
 def test_rework_budget_exhaustion_fails(tmp_path: Path) -> None:

@@ -8,7 +8,8 @@
                                   ─ deploy_staging? ─ deploy_approval? ─ deploy_production?
 
 `?` marks a conditional stage (skipped when its condition is false). `↺` marks the non-linear rework
-loop: a failed verify sends work back to `implement` with the failing test output as feedback.
+loop: a failed verify sends work back to `implement` with the failing test output as feedback. If
+that does not fix it, the last rework goes to `tests`, because the test itself may be wrong.
 """
 
 from __future__ import annotations
@@ -122,8 +123,8 @@ def build_sdlc_graph(project: Project | None = None) -> Graph:
               description="API and operational documentation"),
         Stage("verify", "run_tests", deps=("implement", "tests"), kind="check",
               exit_gates=("tests_pass",), retry=RetryPolicy(max_attempts=1),
-              rework_target="implement", max_rework=2, timeout_s=300,
-              description="Run the test suite; on failure rework implementation"),
+              rework_target="implement", max_rework=2, rework_fallback="tests", timeout_s=300,
+              description="Run the test suite; on failure rework implementation, then tests"),
         Stage("security_scan", "security_scan", deps=("verify", "docs"), kind="check",
               exit_gates=("no_blocking_findings",), retry=RetryPolicy(max_attempts=1),
               description="Policy scan of the full diff against base"),

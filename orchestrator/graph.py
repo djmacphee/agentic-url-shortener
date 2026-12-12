@@ -62,6 +62,8 @@ class Stage:
         condition: Name of a predicate. If it is false the stage is skipped.
         rework_target: Upstream stage to send work back to when an exit gate fails.
         max_rework: Maximum number of rework round trips.
+        rework_fallback: Upstream stage that gets the last round trip instead of `rework_target`,
+            for when the target could not fix the failure. Needs `max_rework` of at least 2.
         impact: Impact level shown to approvers.
         reads_requirement: True if the raw requirement text is part of the stage's input.
     """
@@ -81,6 +83,7 @@ class Stage:
     condition: str | None = None  # named predicate; False -> SKIPPED
     rework_target: str | None = None  # on exit-gate failure, send work back to this stage
     max_rework: int = 0
+    rework_fallback: str | None = None  # gets the last rework when the target could not fix it
     impact: Literal["low", "high"] = "low"
     reads_requirement: bool = False  # raw requirement text is part of this stage's input
 
@@ -146,15 +149,19 @@ class Graph:
         """Check that every dependency exists and every rework target is upstream.
 
         Raises:
-            GraphError: A stage depends on an unknown stage, or its rework target is not an
-                upstream stage.
+            GraphError: A stage depends on an unknown stage, its rework target or fallback is not
+                an upstream stage, or its rework fallback could never be used.
         """
         for s in self.stages.values():
             for d in s.deps:
                 if d not in self.stages:
                     raise GraphError(f"stage {s.id!r} depends on unknown stage {d!r}")
-            if s.rework_target is not None and s.rework_target not in self.upstream(s.id):
-                raise GraphError(f"{s.id!r} can only rework an upstream stage")
+            for target in (s.rework_target, s.rework_fallback):
+                if target is not None and target not in self.upstream(s.id):
+                    raise GraphError(f"{s.id!r} can only rework an upstream stage")
+            if s.rework_fallback is not None and (s.rework_target is None or s.max_rework < 2):
+                raise GraphError(f"{s.id!r} needs a rework target and max_rework >= 2 "
+                                 "to use a rework fallback")
 
     def _topological_order(self) -> list[str]:
         """Return the stage ids in dependency order using Kahn's algorithm.
@@ -289,6 +296,8 @@ class Graph:
             s = self.stages[sid]
             if s.rework_target:
                 lines.append(f"    {sid} -. rework .-> {s.rework_target}")
+            if s.rework_fallback:
+                lines.append(f"    {sid} -. last rework .-> {s.rework_fallback}")
         if statuses:
             colours = {
                 StageStatus.SUCCEEDED: "#c8e6c9", StageStatus.FAILED: "#ffcdd2",

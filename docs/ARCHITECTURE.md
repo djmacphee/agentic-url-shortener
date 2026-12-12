@@ -73,7 +73,8 @@ flowchart TD
     implement & tests --> verify
     verify & docs --> security_scan --> release_report --> release_approval --> merge
     merge --> deploy_staging --> deploy_approval --> deploy_production
-    verify -. "rework (≤2)" .-> implement
+    verify -. "rework" .-> implement
+    verify -. "last rework" .-> tests
 ```
 
 * **Parallel paths:** `requirements ∥ codebase_index` at the start, then `implement ∥ tests ∥ docs`.
@@ -83,8 +84,9 @@ flowchart TD
   as *blocking*. `schema_approval` runs only when the design proposes schema changes. A skipped
   stage counts as satisfied for its dependents.
 * **Non-linear flow:** when `verify` fails, the work goes back to `implement` with the failing
-  test output as feedback. That is bounded by `max_rework=2`, and the implementation's changes
-  are rolled back first.
+  test output as feedback. If the tests still fail, the last rework goes to `tests`, because a
+  generated test can itself be wrong. That is bounded by `max_rework=2`. The reworked stage's
+  changes are rolled back first and given back to its agent as its previous attempt.
 * The graph is plain data (`Stage` dataclasses that name their handlers, gates and conditions).
   It is validated at build time (unknown dependencies, cycles, rework targets that are not
   upstream), saved with each run, and written to the audit log as a Mermaid diagram.

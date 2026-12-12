@@ -30,6 +30,12 @@ def test_graph_rejects_cycles_unknown_deps_and_bad_rework() -> None:
         Graph([Stage("a", "h", deps=("zzz",))])
     with pytest.raises(GraphError, match="upstream"):
         Graph([Stage("a", "h", rework_target="b"), Stage("b", "h")])
+    with pytest.raises(GraphError, match="upstream"):
+        Graph([Stage("a", "h"), Stage("b", "h", deps=("a",), rework_target="a", max_rework=2,
+                                      rework_fallback="b")])
+    with pytest.raises(GraphError, match="max_rework"):
+        Graph([Stage("a", "h"), Stage("b", "h", deps=("a",), rework_target="a", max_rework=1,
+                                      rework_fallback="a")])
     # Reworking a transitive upstream stage is allowed.
     Graph([Stage("a", "h"), Stage("b", "h", deps=("a",)),
            Stage("c", "h", deps=("b",), rework_target="a")])
@@ -58,6 +64,7 @@ def test_sdlc_graph_shape() -> None:
     assert {"implement", "tests"} <= set(next(gr for gr in groups if "implement" in gr))
     assert g.stages["verify"].rework_target == "implement"
     assert "verify -. rework .-> implement" in g.to_mermaid()
+    assert "verify -. last rework .-> tests" in g.to_mermaid()
     assert g.order[-1] == "deploy_production"
     assert g.stages["deploy_staging"].deps == ("merge",)
     assert g.stages["deploy_production"].deps == ("deploy_approval",)
@@ -208,6 +215,28 @@ def test_test_and_docs_agents_receive_decision_lineage(tmp_path: Path) -> None:
     provider, project = ReplayProvider(tmp_path), load_project()
     assert "Use 302 not 301" in TestAgent(provider, project).prompt(ctx)
     assert "Use 302 not 301" in DocsAgent(provider, project).prompt(ctx)
+
+
+def test_rework_prompts_show_the_source_tests_and_previous_attempt(tmp_path: Path) -> None:
+    """Spec, design and test agents see the source, and a rework shows the rolled-back files."""
+    from agents.llm.replay import ReplayProvider
+    from agents.roles import DesignAgent, ImplementAgent, RequirementsAgent, TestAgent
+    from orchestrator.engine import StageContext
+
+    ws = Workspace.create_fresh(tmp_path / "ws", "agent/x", {
+        "shortener/a.py": "SOURCE = 1\n", "tests/test_a.py": "JUDGE = 1\n"})
+    provider, project = ReplayProvider(tmp_path), load_project("shortener")
+    ctx = StageContext(run_id="r", scenario="s", stage=Stage("implement", "h"), requirement="r",
+                       upstream={}, workspace=ws, run_dir=tmp_path)
+    for role in (RequirementsAgent, DesignAgent, ImplementAgent, TestAgent):
+        assert "SOURCE = 1" in role(provider, project).prompt(ctx), role.name
+    implement = ImplementAgent(provider, project)
+    assert "JUDGE = 1" not in implement.prompt(ctx)  # first attempt is independent of the tests
+
+    ctx.feedback = "1 failed"
+    ctx.previous = [FileChange(path="shortener/a.py", content="ATTEMPT = 1\n")]
+    assert {"JUDGE = 1", "ATTEMPT = 1"} <= set(implement.prompt(ctx).splitlines())
+    assert "ATTEMPT = 1" in TestAgent(provider, project).prompt(ctx)
 
 
 # --- codebase reasoning ----------------------------------------------------------------------

@@ -35,6 +35,9 @@ Rules:
 - Never include secrets, credentials or tokens. Never disable TLS verification.
 - Only use these third-party packages: {allowed_packages}.
   Use the standard library otherwise.
+- Existing behaviour is binding unless the requirement, an amendment or a stakeholder decision
+  explicitly changes it. Never remove or weaken an existing validation or security check otherwise,
+  not even to satisfy a test or an acceptance criterion. Record such a conflict in `decisions`.
 - Record every non-obvious choice in `decisions` as one sentence each."""
 
 
@@ -115,6 +118,23 @@ def _files(ctx: StageContext, prefixes: tuple[str, ...]) -> str:
     if not files:
         return _section("Existing files", "(none: greenfield)")
     return "".join(f"\n### {p}\n```\n{c}\n```\n" for p, c in files.items())
+
+
+def _previous(ctx: StageContext) -> str:
+    """Render the files of the attempt being reworked as fenced code blocks.
+
+    Args:
+        ctx: Stage context whose `previous` holds the rolled-back changes.
+
+    Returns:
+        The section, or "" when this is not a rework.
+    """
+    if not ctx.previous:
+        return ""
+    blocks = "".join(f"\n### {c.path}\n```\n{c.content or '(deleted)'}\n```\n"
+                     for c in ctx.previous)
+    return ("\n## Your previous attempt (rolled back: return every file again, "
+            f"changing only what the feedback needs)\n{blocks}")
 
 
 class Agent:
@@ -221,6 +241,8 @@ guess about what the stakeholder wants. A request that names a goal but not what
 has at least one blocking ambiguity.
 Do not mark it blocking when the requirement, an amendment or a stakeholder decision already settles
 it, or when it is an engineering detail a reviewer could change later without changing the feature.
+Check the criteria against the existing files. A criterion must not contradict how the service
+behaves today unless the request asks for that change.
 Stakeholder decisions are binding. Carry them into the specification, and do not contradict them or
 ask about them again."""
 
@@ -228,12 +250,14 @@ ask about them again."""
         """Build the prompt for the requirements stage.
 
         Args:
-            ctx: Stage context; uses the requirement, stakeholder answers and retry feedback.
+            ctx: Stage context; uses the requirement, stakeholder answers, retry feedback and
+                current source.
 
         Returns:
             The prompt text.
         """
         return (_section("Requirement", ctx.requirement) + _clarifications(ctx) + _feedback(ctx)
+                + "\n## Current source\n" + _files(ctx, self.project.source_paths)
                 + "\nProduce the requirement specification.")
 
 
@@ -251,7 +275,8 @@ and the alternatives you rejected."""
         """Build the prompt for the design stage.
 
         Args:
-            ctx: Stage context; uses requirements, clarifications, codebase index, lineage, retries.
+            ctx: Stage context; uses requirements, clarifications, codebase index, lineage, retries
+                and current source.
 
         Returns:
             The prompt text.
@@ -262,7 +287,9 @@ and the alternatives you rejected."""
             + _section("Requirement specification", ctx.upstream.get("requirements"))
             + _clarifications(ctx)
             + _section("Codebase index", {k: index.get(k) for k in ("modules", "routes", "models")})
-            + _lineage(ctx) + _feedback(ctx) + "\nProduce the design."
+            + _lineage(ctx) + _feedback(ctx)
+            + "\n## Current source\n" + _files(ctx, self.project.source_paths)
+            + "\nProduce the design."
         )
 
     def to_result(self, ctx: StageContext, out: BaseModel) -> StageResult:
@@ -289,13 +316,52 @@ class ImplementAgent(Agent):
     name, schema = "implement_agent", CodeChangeSet
     system = """Role: senior engineer. Implement the design in production-quality code under
 {source_paths}. Return the FULL new content of every file you change. Keep the existing style:
-type hints, small functions, docstrings for modules. Tests are written by another agent."""
+type hints, small functions, docstrings for modules. Tests are written by another agent. If a
+failing test contradicts the specification or existing behaviour, leave the code correct and explain
+the conflict in `decisions`: the test can be corrected later."""
 
     def prompt(self, ctx: StageContext) -> str:
         """Build the prompt for the implementation stage.
 
         Args:
             ctx: Stage context; uses the requirements, design, lineage, feedback and current source.
+                On a rework it adds the previous attempt and the tests that judged it.
+
+        Returns:
+            The prompt text.
+        """
+        tests = "\n## Current tests\n" + _files(ctx, ("tests/",)) if ctx.previous else ""
+        return (
+            _section("Requirement specification", ctx.upstream.get("requirements"))
+            + _clarifications(ctx)
+            + _section("Design", ctx.upstream.get("design"))
+            + _lineage(ctx) + _feedback(ctx)
+            + "\n## Current source\n" + _files(ctx, self.project.source_paths)
+            + _previous(ctx) + tests
+            + "\nReturn the change set."
+        )
+
+
+class TestAgent(Agent):
+    """Agent that writes the tests verifying the acceptance criteria."""
+    name, schema = "test_agent", TestChangeSet
+    system = """Role: test engineer. Write pytest unit and integration tests under tests/ that
+verify every acceptance criterion. {test_instructions}
+The current source shows how the service behaves before this change, or the implementation under
+test when you are correcting tests. Use it for exact names, signatures and response fields, but take
+the expected results from the specification and the design.
+When correcting tests, change a test only where it contradicts the specification, the design or
+existing behaviour. If the code is wrong, keep the test as it is. Never weaken or drop a correct
+test to make it pass.
+Report the criteria ids you cover in `covers`. Return the FULL content of every
+test file you change."""
+
+    def prompt(self, ctx: StageContext) -> str:
+        """Build the prompt for the test-writing stage.
+
+        Args:
+            ctx: Stage context; uses the requirements, design, lineage, feedback, current source
+                and current tests. On a rework it adds the previous attempt.
 
         Returns:
             The prompt text.
@@ -306,33 +372,8 @@ type hints, small functions, docstrings for modules. Tests are written by anothe
             + _section("Design", ctx.upstream.get("design"))
             + _lineage(ctx) + _feedback(ctx)
             + "\n## Current source\n" + _files(ctx, self.project.source_paths)
-            + "\nReturn the change set."
-        )
-
-
-class TestAgent(Agent):
-    """Agent that writes the tests verifying the acceptance criteria."""
-    name, schema = "test_agent", TestChangeSet
-    system = """Role: test engineer. Write pytest unit and integration tests under tests/ that
-verify every acceptance criterion. {test_instructions}
-Report the criteria ids you cover in `covers`. Return the FULL content of every
-test file you change."""
-
-    def prompt(self, ctx: StageContext) -> str:
-        """Build the prompt for the test-writing stage.
-
-        Args:
-            ctx: Stage context; uses the requirements, design, lineage, feedback and current tests.
-
-        Returns:
-            The prompt text.
-        """
-        return (
-            _section("Requirement specification", ctx.upstream.get("requirements"))
-            + _clarifications(ctx)
-            + _section("Design", ctx.upstream.get("design"))
-            + _lineage(ctx) + _feedback(ctx)
             + "\n## Current tests\n" + _files(ctx, ("tests/",))
+            + _previous(ctx)
             + "\nReturn the test change set."
         )
 

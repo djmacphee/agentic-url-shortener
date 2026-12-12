@@ -37,6 +37,7 @@ from orchestrator.policy import PolicyEngine, Severity, summarise
 from orchestrator.recovery import FailureBudget, KillSwitch
 from orchestrator.state import StateStore
 from orchestrator.types import (
+    FileChange,
     GateFailure,
     PermanentError,
     RunStatus,
@@ -63,6 +64,8 @@ class StageContext:
         attempt: 1-based attempt number within the current handler.
         invocation: 1-based count of handler invocations for the stage across the run.
         feedback: Feedback from a failed gate or rework to act on, if any.
+        previous: On a rework, the file changes of the stage's last accepted attempt. They have
+            been rolled back, so they are not in the workspace.
         options: Engine-wide options from the configuration.
         clarifications: Every stakeholder answer given during the run, oldest first. Unlike the
             clarify stage's output, these survive a replan that skips that stage.
@@ -79,6 +82,7 @@ class StageContext:
     attempt: int = 1
     invocation: int = 1
     feedback: str | None = None
+    previous: list[FileChange] = field(default_factory=list)
     options: dict[str, Any] = field(default_factory=dict)
     clarifications: list[dict[str, str]] = field(default_factory=list)
 
@@ -347,6 +351,7 @@ class Engine:
         """
         run = self.state.get_run(run_id)
         stages = self.state.stages(run_id)
+        rec = stages[stage.id]
         upstream: dict[str, dict[str, Any]] = {}
         for sid in self.graph.upstream(stage.id):
             output = stages[sid].output
@@ -356,7 +361,8 @@ class Engine:
         return StageContext(
             run_id=run_id, scenario=run.scenario, stage=stage, requirement=run.requirement,
             upstream=upstream, workspace=self.ws, run_dir=self.run_dir, lineage=lineage,
-            feedback=stages[stage.id].feedback, options=self.config.options,
+            feedback=rec.feedback, options=self.config.options,
+            previous=(rec.changes or []) if rec.feedback else [],
             clarifications=self.state.clarifications(run_id),
         )
 
@@ -769,6 +775,9 @@ class Engine:
     async def _rework(self, run_id: str, stage: Stage, detail: str) -> bool:
         """Send work back to the stage's rework target (non-linear flow).
 
+        The last round trip goes to the rework fallback, if the stage has one, because the target
+        has already failed to fix the problem.
+
         Resets the target and the failing stage to pending, passes the failure detail to the
         target as feedback, and rebuilds the workspace without the target's changes.
 
@@ -787,6 +796,8 @@ class Engine:
             self.audit.append("rework_exhausted", stage=stage.id, target=target,
                               max_rework=stage.max_rework)
             return False
+        if stage.rework_fallback and rec.rework_count == stage.max_rework - 1:
+            target = stage.rework_fallback
         self.audit.append("rework_requested", stage=stage.id, target=target,
                           rework=rec.rework_count + 1, feedback=detail[:4000])
         self.state.update_stage(run_id, target, status=StageStatus.PENDING, feedback=detail[:8000])
