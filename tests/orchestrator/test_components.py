@@ -16,6 +16,7 @@ from orchestrator.graph import Graph, GraphError, Stage
 from orchestrator.metrics import run_metrics
 from orchestrator.pipeline import build_sdlc_graph
 from orchestrator.policy import PolicyEngine, Severity
+from orchestrator.project import load_project
 from orchestrator.types import FileChange, StageStatus
 
 # --- graph ------------------------------------------------------------------------------------
@@ -101,7 +102,7 @@ def _rules(findings, severity=None) -> set[str]:
 
 def test_policy_blocks_secrets_dangerous_code_and_unknown_deps() -> None:
     """Policy blocks hardcoded secrets, dangerous calls and unlisted dependencies."""
-    p = PolicyEngine()
+    p = PolicyEngine(load_project("shortener").policy_config())
     code = ('import requests\nAPI_KEY = "sk-ant-abcdefghijklmnopqrstuvwxyz"\n'
             'eval(x)\nhttpx.get(u, verify=False)\n')
     rules = _rules(p.check_changes([FileChange(path="shortener/x.py", content=code)]),
@@ -112,7 +113,7 @@ def test_policy_blocks_secrets_dangerous_code_and_unknown_deps() -> None:
 
 def test_policy_scope_protected_paths_and_traversal() -> None:
     """Policy blocks protected paths, out-of-scope writes and path traversal."""
-    p = PolicyEngine()
+    p = PolicyEngine(load_project("shortener").policy_config())
     f = p.check_changes(
         [FileChange(path="orchestrator/engine.py", content=""),
          FileChange(path="docs/x.md", content=""),
@@ -124,7 +125,7 @@ def test_policy_scope_protected_paths_and_traversal() -> None:
 
 def test_policy_escalates_config_changes_and_test_deletion() -> None:
     """Config changes and test deletions need approval but are not blocked."""
-    p = PolicyEngine()
+    p = PolicyEngine(load_project("shortener").policy_config())
     f = p.check_changes([FileChange(path="shortener/config.py", content="X = 1\n"),
                          FileChange(path="tests/test_a.py", action="delete")])
     assert _rules(f, Severity.REQUIRE_APPROVAL) == {"change-control", "test-deletion"}
@@ -136,7 +137,8 @@ def test_policy_allows_reference_code() -> None:
     from orchestrator.scenarios import reference_files
 
     files = [FileChange(path=p, content=c) for p, c in reference_files().items()]
-    assert not _rules(PolicyEngine().check_changes(files), Severity.BLOCK)
+    p = PolicyEngine(load_project("shortener").policy_config())
+    assert not _rules(p.check_changes(files), Severity.BLOCK)
 
 
 def test_policy_blocks_dangerous_code_and_risky_stdlib_in_tests() -> None:
@@ -201,9 +203,9 @@ def test_test_and_docs_agents_receive_decision_lineage(tmp_path: Path) -> None:
         workspace=ws, run_dir=tmp_path,
         lineage=[{"stage": "design", "data": {"decision": "Use 302 not 301"}}],
     )
-    provider = ReplayProvider(tmp_path)
-    assert "Use 302 not 301" in TestAgent(provider).prompt(ctx)
-    assert "Use 302 not 301" in DocsAgent(provider).prompt(ctx)
+    provider, project = ReplayProvider(tmp_path), load_project()
+    assert "Use 302 not 301" in TestAgent(provider, project).prompt(ctx)
+    assert "Use 302 not 301" in DocsAgent(provider, project).prompt(ctx)
 
 
 # --- codebase reasoning ----------------------------------------------------------------------
@@ -213,7 +215,7 @@ def test_index_finds_routes_models_and_blast_radius() -> None:
     """The codebase index finds routes and models and computes the import blast radius."""
     from orchestrator.scenarios import reference_files
 
-    idx = build_index(reference_files())
+    idx = build_index(reference_files(), ("shortener",))
     assert {"POST", "GET"} <= {r["method"] for r in idx["routes"]}
     assert {m["class"] for m in idx["models"]} == {"Link", "Click", "IdempotencyRecord"}
     radius = blast_radius(idx, ["shortener.models"])
@@ -356,7 +358,8 @@ def test_cli_status_and_approve_use_persisted_graph(
     )
     with StateStore(tmp_path / "orchestrator.db") as state:
         eng = Engine(Graph(stages), {"impl": handler}, {}, state, DeferredGateway(),
-                     PolicyEngine(), EngineConfig(runs_root=tmp_path, backoff_scale=0))
+                     PolicyEngine(load_project().policy_config()),
+                     EngineConfig(runs_root=tmp_path, backoff_scale=0))
         eng.create_run("r-cli", "greenfield", "req", baseline={"README.md": "hi\n"})
         asyncio.run(eng.run("r-cli"))
 

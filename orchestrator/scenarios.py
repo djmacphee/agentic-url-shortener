@@ -18,6 +18,8 @@ from typing import Any
 
 import yaml
 
+from orchestrator.project import DEFAULT_PROJECT
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCENARIO_DIR = REPO_ROOT / "scenarios"
 RECORDED_DIR = SCENARIO_DIR / "recorded"
@@ -56,6 +58,7 @@ class Scenario:
         kind: Category of work, for example greenfield or bugfix.
         requirement: Requirement text given to the requirements stage.
         baseline: Starting codebase spec, see the module docstring.
+        project: Name or path of the target project, see `orchestrator.project`.
         human_inputs: Scripted answers to human questions, keyed by question id.
         events: Scripted stakeholder events such as requirement amendments.
         faults: Faults injected into the LLM provider to exercise recovery.
@@ -66,6 +69,7 @@ class Scenario:
     kind: str
     requirement: str
     baseline: str = "empty"
+    project: str = DEFAULT_PROJECT
     human_inputs: dict[str, str] = field(default_factory=dict)
     events: list[dict[str, Any]] = field(default_factory=list)
     faults: list[dict[str, Any]] = field(default_factory=list)

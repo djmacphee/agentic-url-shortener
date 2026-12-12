@@ -23,6 +23,7 @@ from orchestrator.audit import read_entries, verify
 from orchestrator.graph import Graph, Stage
 from orchestrator.metrics import aggregate, run_metrics
 from orchestrator.pipeline import build_sdlc_graph
+from orchestrator.project import Project
 from orchestrator.runtime import build_engine, new_run_id, runs_root
 from orchestrator.scenarios import build_baseline, list_scenarios, load_scenario
 from orchestrator.state import StateStore
@@ -100,7 +101,10 @@ def _print_metrics(run_id: str) -> None:
 
 
 def _engine_for(run_id: str, args: argparse.Namespace):
-    """Build an engine for an existing run, reusing the provider and approval mode it recorded.
+    """Build an engine for an existing run, reusing the settings it recorded.
+
+    The project settings come from the run, not from `projects/`, so editing the file while a run
+    is paused cannot change the rules that run is held to.
 
     Command-line options override the recorded values. The temporary state store used to
     look the run up is closed before the engine is built.
@@ -115,13 +119,15 @@ def _engine_for(run_id: str, args: argparse.Namespace):
     """
     with _state() as state:
         run = state.get_run(run_id)
-    scenario = load_scenario(run.scenario)
+    scenario = load_scenario(run.config.get("scenario_path") or run.scenario)
+    project = run.config.get("project")  # missing on runs made before projects existed
     return build_engine(
         scenario, provider=args.provider or run.config.get("provider", "replay"),
         fallback_provider=getattr(args, "fallback_provider", None),
         approval=args.approval or run.config.get("approval", "auto"),
         approver=getattr(args, "approver", "operator"),
         options=run.config.get("options", {}),
+        project=Project.model_validate(project) if project else None,
     )
 
 
@@ -151,7 +157,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                           baseline=None if target else build_baseline(scenario.baseline),
                           target_repo=target)
         run = state.get_run(run_id)
+        source = Path(args.scenario)
         state.update_run(run_id, config={**run.config, "provider": args.provider,
+                                         "scenario_path": (str(source.resolve())
+                                                           if source.is_file() else None),
                                          "approval": args.approval, "options": options})
         print(f"Run {run_id}: {scenario.title}\nProvider={args.provider} approvals={args.approval}")
         status = asyncio.run(engine.run(run_id))
@@ -229,8 +238,12 @@ def cmd_clarify(args: argparse.Namespace) -> int:
             print(f"clarify is {rec.status}, not awaiting input", file=sys.stderr)
             return 2
         answers = dict(a.split("=", 1) for a in args.answer)
+        spec = state.stage(args.run_id, "requirements").output or {}
+        questions = {a["id"]: a["question"] for a in spec.get("ambiguities", [])
+                     if a["id"] in answers}
         state.record_decision(args.run_id, "clarify", rec.input_hash, "input",
-                              {"answers": answers}, f"human:{args.by}")
+                              {"answers": answers, "questions": questions},
+                              f"human:{args.by}")
     print(f"Recorded {len(answers)} answer(s). Run `orch resume {args.run_id}` to continue.")
     return 0
 

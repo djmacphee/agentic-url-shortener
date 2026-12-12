@@ -28,15 +28,15 @@ def module_name(path: str) -> str:
     return mod[: -len(".__init__")] if mod.endswith(".__init__") else mod
 
 
-def build_index(files: dict[str, str], package_prefixes: tuple[str, ...] = ("shortener",)) -> dict:
+def build_index(files: dict[str, str], packages: tuple[str, ...]) -> dict:
     """Build a static index of modules, routes, ORM models and internal imports.
 
-    Only `.py` files under `package_prefixes` are parsed. A file with a syntax error is recorded
+    Only `.py` files in `packages` are parsed. A file with a syntax error is recorded
     with an `error` entry instead of being indexed further.
 
     Args:
         files: Mapping of relative path to source text.
-        package_prefixes: Path and module prefixes that count as the application code.
+        packages: Top-level packages that count as the application code.
 
     Returns:
         A dict with `modules`, `routes`, `models` and `imports` (module to sorted list of
@@ -48,7 +48,7 @@ def build_index(files: dict[str, str], package_prefixes: tuple[str, ...] = ("sho
     imports: dict[str, set[str]] = defaultdict(set)
 
     for path, source in sorted(files.items()):
-        if not path.endswith(".py") or not path.startswith(package_prefixes):
+        if not path.endswith(".py") or path.split("/")[0] not in packages:
             continue
         mod = module_name(path)
         try:
@@ -67,11 +67,11 @@ def build_index(files: dict[str, str], package_prefixes: tuple[str, ...] = ("sho
                     models.append({"module": mod, "class": node.name, "columns": _columns(node)})
         for sub in ast.walk(tree):
             if isinstance(sub, ast.ImportFrom) and sub.module and sub.level == 0:
-                if sub.module.startswith(package_prefixes):
+                if sub.module.split(".")[0] in packages:
                     imports[mod].add(sub.module)
             elif isinstance(sub, ast.Import):
                 imports[mod].update(
-                    a.name for a in sub.names if a.name.startswith(package_prefixes)
+                    a.name for a in sub.names if a.name.split(".")[0] in packages
                 )
         modules[mod] = {
             "path": path, "functions": funcs, "classes": classes,

@@ -1,0 +1,9 @@
+# The URL shortener: the default target project. See orchestrator/project.py for the fields.
+name: shortener
+description: a Python/FastAPI URL shortener (SQLAlchemy 2, Pydantic 2, pytest)
+packages: [shortener]
+allowed_packages: [fastapi, starlette, pydantic, sqlalchemy, uvicorn, httpx, pytest]
+approval_paths: [render.yaml, shortener/config.py]
+test_instructions: >-
+  Use fastapi.testclient.TestClient against
+  shortener.app.create_app(Settings(database_url="sqlite://")).

@@ -16,6 +16,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from orchestrator.graph import Graph, RetryPolicy, Stage
+from orchestrator.project import Project, load_project
 
 if TYPE_CHECKING:
     from orchestrator.engine import StageContext
@@ -56,12 +57,18 @@ CONDITIONS: dict[str, Callable[[StageContext], tuple[bool, str]]] = {
 }
 
 
-def build_sdlc_graph() -> Graph:
+def build_sdlc_graph(project: Project | None = None) -> Graph:
     """Build the SDLC stage graph.
+
+    The project only decides which source paths `implement` may change; the stages are the same.
+
+    Args:
+        project: Target project. Defaults to the default project.
 
     Returns:
         The graph of stages from requirements through merge.
     """
+    project = project or load_project()
     llm_retry = RetryPolicy(max_attempts=3, backoff_base_s=0.5)
     return Graph([
         Stage("requirements", "requirements_agent", reads_requirement=True,
@@ -80,7 +87,7 @@ def build_sdlc_graph() -> Graph:
               condition="has_schema_changes",
               description="Human sign-off on database schema changes"),
         Stage("implement", "implement_agent", deps=("design", "schema_approval"),
-              mutates_workspace=True, allowed_paths=("shortener/", "requirements.txt"),
+              mutates_workspace=True, allowed_paths=(*project.source_paths, "requirements.txt"),
               exit_gates=("has_changes", "python_compiles"), retry=llm_retry,
               description="Write production code"),
         Stage("tests", "test_agent", deps=("design", "schema_approval"),

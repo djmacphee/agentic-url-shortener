@@ -178,12 +178,12 @@ def create_link(
         request with the same idempotency key.
 
     Raises:
-        IdempotencyConflictError: The key was used earlier with a different body.
         AliasTakenError: The custom alias is reserved or already in use.
         LinkError: The expiry is not in the future, or no unique code could be allocated.
+        IntegrityError: The idempotency record could not be stored and no earlier link won.
 
-    An `UnsafeURLError` from URL validation also propagates when the target is not an allowed
-    http(s) address.
+    An `IdempotencyConflictError` is raised when the key was used earlier with a different body,
+    and an `UnsafeURLError` from URL validation when the target is not an allowed http(s) address.
     """
     req_hash = _request_hash(payload)
     if idempotency_key:

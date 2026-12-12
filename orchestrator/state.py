@@ -197,11 +197,13 @@ class StateStore:
         """
         return self
 
-    def __exit__(self, *_: object) -> None:
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
         """Close the database connection on exiting a context manager.
 
         Args:
-            *_: Exception details, unused.
+            exc_type: Exception class, if the block raised. Unused.
+            exc: Exception instance, if the block raised. Unused.
+            traceback: Traceback, if the block raised. Unused.
         """
         self.close()
 
@@ -429,22 +431,34 @@ class StateStore:
         return {"payload": json.loads(row["payload"]), "actor": row["actor"],
                 "reason": row["reason"], "created_at": row["created_at"]}
 
-    def latest_answers(self, run_id: str, stage_id: str) -> dict[str, Any] | None:
-        """Return the most recent clarification answers for a stage, regardless of input hash.
+    def clarifications(self, run_id: str) -> list[dict[str, str]]:
+        """Return every clarification a human gave during a run, oldest first.
+
+        Covers all versions of the clarify stage, so answers survive a replan that re-runs or
+        skips it. Question ids are reassigned on each requirements pass, so each answer is
+        paired with its question text. The id stands in when no text was stored.
 
         Args:
             run_id: The run identifier.
-            stage_id: The stage identifier.
 
         Returns:
-            The decoded payload of the newest input decision, or None if there is none.
+            One dict per distinct answer with question, answer and answered_by.
         """
         with self._lock:
-            row = self._conn.execute(
-                "SELECT payload FROM human_decisions WHERE run_id=? AND stage_id=? AND kind='input'"
-                " ORDER BY id DESC LIMIT 1", (run_id, stage_id),
-            ).fetchone()
-        return json.loads(row["payload"]) if row else None
+            rows = self._conn.execute(
+                "SELECT payload, actor FROM human_decisions WHERE run_id=? AND kind='input'"
+                " ORDER BY id", (run_id,),
+            ).fetchall()
+        found: list[dict[str, str]] = []
+        for row in rows:
+            payload = json.loads(row["payload"])
+            questions = payload.get("questions", {})
+            for qid, answer in payload["answers"].items():
+                item = {"question": questions.get(qid, qid), "answer": answer,
+                        "answered_by": row["actor"]}
+                if item not in found:
+                    found.append(item)
+        return found
 
     # --- run events (requirement amendments) ------------------------------------------------
     def add_event(self, run_id: str, kind: str, payload: dict[str, Any], actor: str) -> None:

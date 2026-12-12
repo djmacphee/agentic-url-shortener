@@ -22,13 +22,14 @@ class Ambiguity(BaseModel):
         question: The question to put to a human.
         options: Candidate answers.
         default_assumption: What the pipeline assumes if no answer is given.
-        blocking: True if design cannot proceed without an answer.
+        blocking: True if plausible answers lead to different features, scope or behaviour.
     """
     id: str = Field(..., description="Short stable id, e.g. A1")
     question: str
     options: list[str] = []
     default_assumption: str
-    blocking: bool = Field(..., description="True if design cannot proceed without an answer")
+    blocking: bool = Field(..., description=(
+        "True if plausible answers lead to different features, scope or user-visible behaviour"))
 
 
 class AcceptanceCriterion(BaseModel):

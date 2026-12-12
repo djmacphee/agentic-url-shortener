@@ -22,18 +22,19 @@ from agents.schemas import (
     TestChangeSet,
 )
 from orchestrator.codebase import blast_radius
+from orchestrator.project import Project
 from orchestrator.types import FileChange, StageResult
 
 if TYPE_CHECKING:
     from orchestrator.engine import Handler, StageContext
 
-COMMON_RULES = """You are one agent in a governed software delivery pipeline for a Python/FastAPI
-URL shortener (SQLAlchemy 2, Pydantic 2, pytest). Humans approve high-impact steps.
+COMMON_RULES = """You are one agent in a governed software delivery pipeline for
+{description}. Humans approve high-impact steps.
 Rules:
 - Output must match the requested schema exactly.
 - Never include secrets, credentials or tokens. Never disable TLS verification.
-- Only use these third-party packages: fastapi, starlette, pydantic, sqlalchemy, uvicorn, httpx,
-  pytest. Use the standard library otherwise.
+- Only use these third-party packages: {allowed_packages}.
+  Use the standard library otherwise.
 - Record every non-obvious choice in `decisions` as one sentence each."""
 
 
@@ -82,6 +83,22 @@ def _lineage(ctx: StageContext) -> str:
     return _section("Decisions made so far", "\n".join(decisions))
 
 
+def _clarifications(ctx: StageContext) -> str:
+    """Render the stakeholder's answers as a binding prompt section.
+
+    Args:
+        ctx: Stage context whose `clarifications` cover the whole run, including answers given
+            before a replan.
+
+    Returns:
+        A bulleted section of questions and answers, or "" when nobody has been asked.
+    """
+    lines = [f"- Q: {c['question']}\n  A ({c['answered_by']}): {c['answer']}"
+             for c in ctx.clarifications]
+    return _section("Stakeholder decisions (binding unless a later amendment changes them)",
+                    "\n".join(lines))
+
+
 def _files(ctx: StageContext, prefixes: tuple[str, ...]) -> str:
     """Render existing workspace files under the given prefixes as fenced code blocks.
 
@@ -109,19 +126,36 @@ class Agent:
 
     Args:
         provider: The model provider used for every completion.
+        project: The target project; it fills the placeholders in the system prompts.
 
     Attributes:
         name: Agent identifier, also used as the handler name and in recorded fixtures.
         schema: Pydantic model the model output is validated against.
-        system: Role-specific system prompt, appended to COMMON_RULES.
+        system: Role-specific system prompt, appended to COMMON_RULES. Both are templates, see
+            `system_prompt`.
         provider: The model provider used for every completion.
+        project: The target project.
     """
     name: str
     schema: type[BaseModel]
     system: str
 
-    def __init__(self, provider: LLMProvider) -> None:
+    def __init__(self, provider: LLMProvider, project: Project) -> None:
         self.provider = provider
+        self.project = project
+
+    def system_prompt(self) -> str:
+        """Build the system prompt by filling the project settings into the templates.
+
+        Returns:
+            The common rules followed by the role's own instructions.
+        """
+        return f"{COMMON_RULES}\n\n{self.system}".format(
+            description=self.project.description,
+            allowed_packages=", ".join(self.project.allowed_packages),
+            source_paths=", ".join(self.project.source_paths),
+            test_instructions=self.project.test_instructions,
+        )
 
     def prompt(self, ctx: StageContext) -> str:
         """Build the user prompt for this stage.
@@ -170,7 +204,7 @@ class Agent:
             The converted stage result.
         """
         req = LLMRequest(agent=self.name, stage_id=ctx.stage.id, scenario=ctx.scenario,
-                         invocation=ctx.invocation, system=f"{COMMON_RULES}\n\n{self.system}",
+                         invocation=ctx.invocation, system=self.system_prompt(),
                          prompt=self.prompt(ctx))
         return self.to_result(ctx, self.provider.complete(req, self.schema))
 
@@ -179,20 +213,27 @@ class RequirementsAgent(Agent):
     """Agent that turns the raw request into a specification with acceptance criteria."""
     name, schema = "requirements_agent", RequirementSpec
     system = """Role: requirements analyst. Normalise the request into a clear engineering problem.
-Write testable acceptance criteria (Given/When/Then, ids AC1..). List every ambiguity. Mark one
-`blocking` only if a reasonable default would risk building the wrong thing. Give each a default
-assumption."""
+Write testable acceptance criteria (Given/When/Then, ids AC1..). List every ambiguity and give each
+a default assumption.
+Mark an ambiguity `blocking` when its plausible answers lead to different features, scope or
+user-visible behaviour. Having a sensible default does not make it non-blocking: a default is a
+guess about what the stakeholder wants. A request that names a goal but not what to build always
+has at least one blocking ambiguity.
+Do not mark it blocking when the requirement, an amendment or a stakeholder decision already settles
+it, or when it is an engineering detail a reviewer could change later without changing the feature.
+Stakeholder decisions are binding. Carry them into the specification, and do not contradict them or
+ask about them again."""
 
     def prompt(self, ctx: StageContext) -> str:
         """Build the prompt for the requirements stage.
 
         Args:
-            ctx: Stage context; uses the requirement and any retry feedback.
+            ctx: Stage context; uses the requirement, stakeholder answers and retry feedback.
 
         Returns:
             The prompt text.
         """
-        return (_section("Requirement", ctx.requirement) + _feedback(ctx)
+        return (_section("Requirement", ctx.requirement) + _clarifications(ctx) + _feedback(ctx)
                 + "\nProduce the requirement specification.")
 
 
@@ -219,7 +260,7 @@ and the alternatives you rejected."""
         return (
             _section("Requirement", ctx.requirement)
             + _section("Requirement specification", ctx.upstream.get("requirements"))
-            + _section("Human clarifications", ctx.upstream.get("clarify", {}).get("answers"))
+            + _clarifications(ctx)
             + _section("Codebase index", {k: index.get(k) for k in ("modules", "routes", "models")})
             + _lineage(ctx) + _feedback(ctx) + "\nProduce the design."
         )
@@ -247,7 +288,7 @@ class ImplementAgent(Agent):
     """Agent that writes the production code for the design."""
     name, schema = "implement_agent", CodeChangeSet
     system = """Role: senior engineer. Implement the design in production-quality code under
-shortener/. Return the FULL new content of every file you change. Keep the existing style:
+{source_paths}. Return the FULL new content of every file you change. Keep the existing style:
 type hints, small functions, docstrings for modules. Tests are written by another agent."""
 
     def prompt(self, ctx: StageContext) -> str:
@@ -261,9 +302,10 @@ type hints, small functions, docstrings for modules. Tests are written by anothe
         """
         return (
             _section("Requirement specification", ctx.upstream.get("requirements"))
+            + _clarifications(ctx)
             + _section("Design", ctx.upstream.get("design"))
             + _lineage(ctx) + _feedback(ctx)
-            + "\n## Current source\n" + _files(ctx, ("shortener/",))
+            + "\n## Current source\n" + _files(ctx, self.project.source_paths)
             + "\nReturn the change set."
         )
 
@@ -272,9 +314,9 @@ class TestAgent(Agent):
     """Agent that writes the tests verifying the acceptance criteria."""
     name, schema = "test_agent", TestChangeSet
     system = """Role: test engineer. Write pytest unit and integration tests under tests/ that
-verify every acceptance criterion. Use fastapi.testclient.TestClient against
-shortener.app.create_app(Settings(database_url="sqlite://")). Report the criteria ids you cover in
-`covers`. Return the FULL content of every test file you change."""
+verify every acceptance criterion. {test_instructions}
+Report the criteria ids you cover in `covers`. Return the FULL content of every
+test file you change."""
 
     def prompt(self, ctx: StageContext) -> str:
         """Build the prompt for the test-writing stage.
@@ -287,6 +329,7 @@ shortener.app.create_app(Settings(database_url="sqlite://")). Report the criteri
         """
         return (
             _section("Requirement specification", ctx.upstream.get("requirements"))
+            + _clarifications(ctx)
             + _section("Design", ctx.upstream.get("design"))
             + _lineage(ctx) + _feedback(ctx)
             + "\n## Current tests\n" + _files(ctx, ("tests/",))
@@ -312,6 +355,7 @@ README.md."""
         """
         return (
             _section("Requirement specification", ctx.upstream.get("requirements"))
+            + _clarifications(ctx)
             + _section("Design", ctx.upstream.get("design"))
             + _lineage(ctx)
             + "\n## Current docs\n" + _files(ctx, ("docs/", "README.md"))
@@ -337,6 +381,7 @@ do_not_ship and justify it. Give a concrete rollback plan."""
         """
         return (
             _section("Requirement", ctx.requirement)
+            + _clarifications(ctx)
             + _section("Design risks", ctx.upstream.get("design", {}).get("risks"))
             + _section("Verification", {k: ctx.upstream.get("verify", {}).get(k)
                                         for k in ("passed", "summary")})
@@ -399,18 +444,20 @@ def render_release_markdown(ctx: StageContext, report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def make_agent_handlers(provider: LLMProvider) -> dict[str, Handler]:
+def make_agent_handlers(provider: LLMProvider, project: Project) -> dict[str, Handler]:
     """Build the stage handlers for all SDLC agents.
 
     Args:
         provider: The model provider shared by every agent.
+        project: The target project the agents work on.
 
     Returns:
         A mapping from agent name to the callable handler.
     """
     agents: list[Agent] = [
-        RequirementsAgent(provider), DesignAgent(provider), ImplementAgent(provider),
-        TestAgent(provider), DocsAgent(provider), ReleaseAgent(provider),
+        role(provider, project)
+        for role in (RequirementsAgent, DesignAgent, ImplementAgent, TestAgent, DocsAgent,
+                     ReleaseAgent)
     ]
     handlers: dict[str, Handler] = {}
     for agent in agents:
