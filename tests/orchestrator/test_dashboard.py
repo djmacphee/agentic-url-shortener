@@ -76,6 +76,31 @@ def test_test_plan_page_shows_plan_and_latest_eval(
     assert client.get("/docs/test-plan").status_code == 200
 
 
+def test_evaluation_page_shows_the_report_and_saved_summaries() -> None:
+    """The Evaluation menu item opens the report, then the saved summaries without links."""
+    from dashboard.app import app
+
+    client = TestClient(app)
+    page = client.get("/evaluation")
+    assert page.status_code == 200
+    assert "Live model evaluation report" in page.text and "round-1" in page.text
+    assert "round-2" in page.text and "contract.txt" not in page.text
+    assert "Evaluation</a>" in client.get("/repo").text  # menu entry
+    assert client.get("/docs/evaluation-report").status_code == 200
+
+
+def test_evaluation_page_copes_with_missing_files(monkeypatch: pytest.MonkeyPatch,
+                                                  tmp_path: Path) -> None:
+    """The page still renders, and says what is missing, when the report and results are gone."""
+    from dashboard import repo
+    from dashboard.app import app
+
+    monkeypatch.setattr(repo, "EVALUATION_REPORT", tmp_path / "none.md")
+    monkeypatch.setattr(repo, "EVAL_RESULTS", tmp_path / "none")
+    text = TestClient(app).get("/evaluation").text
+    assert "EVALUATION_REPORT.md is missing" in text and "No results are saved" in text
+
+
 def test_shortener_page_embeds_the_service_when_it_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     """The Shortener page frames the service on its port, and says so when it is down."""
     from dashboard import shortener

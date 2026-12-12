@@ -113,6 +113,7 @@ def _menu() -> list[tuple[str, str, str, list[tuple[str, str, str]]]]:
             ("runs", "Runs", "/runs", []),
             ("repo", "Repository status", "/repo", []),
             ("test-plan", "Test plan", "/test-plan", []),
+            ("evaluation", "Evaluation", "/evaluation", []),
             ("arch", "Architecture", arch[0][2], arch),
             ("docs", "Documentation", "/docs", docs)]
 
@@ -284,6 +285,28 @@ def test_plan() -> HTMLResponse:
             f"root. The latest evaluation result is at the end of the page.</p></div>{plan}"
             f"<h2>Latest evaluation run</h2>{result}")
     return _page("Test plan", body, active="test-plan")
+
+
+@app.get("/evaluation", response_class=HTMLResponse)
+def evaluation() -> HTMLResponse:
+    """Show the live model evaluation report and the summaries saved with it.
+
+    Returns:
+        The evaluation page. Parts that are missing from the repository are reported as such.
+    """
+    if repo.EVALUATION_REPORT.exists():
+        report = _markdown(repo.EVALUATION_REPORT.read_text(encoding="utf-8"))
+    else:
+        report = ("<p class='muted'>docs/EVALUATION_REPORT.md is missing from the "
+                  "repository.</p>")
+    saved = "".join(
+        f"<h3>{html.escape(name)}</h3>{_markdown(text)}"
+        for name, text in repo.saved_eval_summaries())
+    body = ("<div class='md'><p class='muted'>From <code>docs/EVALUATION_REPORT.md</code>. The "
+            "summaries saved with it are at the end of the page.</p></div>"
+            f"{report}<h2>Saved results</h2>"
+            + (saved or "<p class='muted'>No results are saved in docs/eval-results/.</p>"))
+    return _page("Evaluation", body, active="evaluation")
 
 
 @app.get("/architecture", response_class=HTMLResponse)

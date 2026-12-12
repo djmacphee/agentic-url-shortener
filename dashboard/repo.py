@@ -24,6 +24,8 @@ from orchestrator.procflags import NO_WINDOW
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
 TEST_PLAN = ROOT / "test-plan.md"
+EVALUATION_REPORT = DOCS / "EVALUATION_REPORT.md"
+EVAL_RESULTS = DOCS / "eval-results"
 MAIN = "main"
 
 CSS = """
@@ -440,9 +442,35 @@ def latest_eval_summary(evals_dir: Path) -> tuple[str, str] | None:
     if not runs:
         return None
     latest = runs[-1]
-    text = (latest / "summary.md").read_text(encoding="utf-8")
-    text = re.sub(r"\[([^\]]*)\]\((?!https?://)[^)]*\)", r"\1", text)
-    return latest.name, text
+    return latest.name, _strip_relative_links((latest / "summary.md").read_text(encoding="utf-8"))
+
+
+def _strip_relative_links(text: str) -> str:
+    """Reduce markdown links to files the dashboard does not serve to their text.
+
+    Args:
+        text: Markdown source.
+
+    Returns:
+        The text with every link that is not an http(s) URL replaced by its label.
+    """
+    return re.sub(r"\[([^\]]*)\]\((?!https?://)[^)]*\)", r"\1", text)
+
+
+def saved_eval_summaries() -> list[tuple[str, str]]:
+    """Read the evaluation summaries that are saved in the repository.
+
+    These are the ``summary.md`` files under ``docs/eval-results/<round>/``, kept so the
+    evaluation report's figures can be checked.
+
+    Returns:
+        ``(round name, summary markdown)`` pairs in round order, without links. Empty when none
+        are saved.
+    """
+    if not EVAL_RESULTS.is_dir():
+        return []
+    return [(p.parent.name, _strip_relative_links(p.read_text(encoding="utf-8")))
+            for p in sorted(EVAL_RESULTS.glob("*/summary.md"))]
 
 
 # Sub-menu pages under Architecture: (slug, menu label, section number in ARCHITECTURE.md).
