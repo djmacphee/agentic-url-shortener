@@ -414,7 +414,8 @@ def test_policy_escalates_weakened_validators_and_tests() -> None:
     assert [x.path for x in f if x.rule == "security-weakened"] == [c.path for c in new]
     assert all(x.severity == Severity.REQUIRE_APPROVAL for x in f if x.rule == "security-weakened")
     # Adding checks, new files, other paths and omitting `existing` raise nothing.
-    stronger = [FileChange(path="tests/test_a.py", content=old["tests/test_a.py"] + "    assert 3\n")]
+    more = old["tests/test_a.py"] + "    assert 3\n"
+    stronger = [FileChange(path="tests/test_a.py", content=more)]
     assert "security-weakened" not in _rules(p.check_changes(stronger, existing=old.get))
     assert "security-weakened" not in _rules(p.check_changes(new, existing=lambda _p: None))
     assert "security-weakened" not in _rules(p.check_changes(new))
