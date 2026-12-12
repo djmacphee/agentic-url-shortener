@@ -141,9 +141,9 @@ the weakened Opus case and passed the other ten.
 
 ## Raw results
 
-The saved results of both rounds are in [`docs/eval-results/`](eval-results): `summary.md` and
-`results.json` (every check, stage status and metric) for [round 1](eval-results/round-1) and
-[round 2](eval-results/round-2). Audit logs and generated workspaces are large and are not kept.
+The saved results of both rounds are in [`docs/eval-results/`](https://github.com/djmacphee/agentic-url-shortener/tree/main/docs/eval-results): `summary.md` and
+`results.json` (every check, stage status and metric) for [round 1](https://github.com/djmacphee/agentic-url-shortener/tree/main/docs/eval-results/round-1) and
+[round 2](https://github.com/djmacphee/agentic-url-shortener/tree/main/docs/eval-results/round-2). Audit logs and generated workspaces are large and are not kept.
 Round 2's `results.json` lists the three cut-off cases as run again under a new ID, with a `-try2` suffix.
 
 ## Reproducing this
@@ -153,4 +153,4 @@ bash evals/compare-models.sh 'cli sonnet' 'cli opus' --repeat 3
 ```
 
 This needs a logged-in Claude CLI. Expect about an hour and significant usage. Results vary between
-runs. See the [evaluation guide](../evals/README.md) for the scoring rules.
+runs. See the [evaluation guide](https://github.com/djmacphee/agentic-url-shortener/blob/main/evals/README.md) for the scoring rules.
