@@ -42,6 +42,25 @@ The underlying `python -m evals` command also accepts repeated `--model PROVIDER
 Each selected live model supplies the responses for every model-backed stage in its runs. The
 engine's built-in docs template can still take over if the docs stage fails.
 
+## Run through the Claude CLI (no API key)
+
+The `claude-cli` provider sends each model call through `claude -p`, using your existing Claude
+Code login. No key, SDK install or model-list request is needed. Usage counts against your Claude
+plan allowance.
+
+```bash
+bash evals/run-model.sh cli sonnet
+bash evals/compare-models.sh --cli                    # Sonnet vs Opus
+bash evals/compare-models.sh 'cli sonnet' 'cli opus' --scenario brownfield
+python -m evals --model claude-cli:sonnet --model claude-cli:opus
+```
+
+`cli` alone means Sonnet. Any alias or full model ID the CLI accepts also works, for example
+`cli claude-sonnet-5-5`.
+
+Models run at the same time, one case each, so a comparison takes about as long as its slowest
+model. It uses the same total allowance, only faster.
+
 ## What passes
 
 A case passes when the engine finishes successfully, the audit chain verifies, the orchestration
@@ -72,5 +91,19 @@ Each invocation prints its directory under `.runs/evals/` and updates these file
 - `orchestrator.db` and each case directory retain stage outputs, the audit log, and the local
   workspace. `contract.txt` contains the independent pytest results when that suite runs.
 
-The command exits with `0` when every case passes, `1` when any case fails, and `2` for invalid
-arguments. Engine latency excludes the independent API suite run after orchestration.
+`summary.md` scores two things separately for the ambiguous case. "Asked first" shows whether the
+model asked for clarification before designing. "API contract" shows whether it built the right
+interface. A model that never asks cannot know the interface, so read the two together.
+
+Cases cut off by a usage limit or an interruption are "not run" and do not count as failures. The
+matrix starts no new cases after the first usage-limit error. To finish a run that was cut off for any reason, use:
+
+```bash
+python -m evals --resume .runs/evals/eval-20261211-230306-26edecce
+```
+
+Every report records a fingerprint of the code, prompts and scenarios. Compare scores only between
+runs with the same fingerprint. Resuming is refused when it has changed.
+
+The command exits with `0` when every case passes, `1` when any case fails, `2` for invalid
+arguments, `3` when the plan's usage limit is reached, and `130` when interrupted. Engine latency excludes the independent API suite run after orchestration.

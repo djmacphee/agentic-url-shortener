@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -63,12 +64,15 @@ def parse_selector(value: str) -> Model | Family:
         return parse_model(value)
 
     parts = value.lower().split()
+    if parts and parts[0] == "cli" and len(parts) <= 2:
+        return Model("claude-cli", parts[1] if len(parts) == 2 else "sonnet")
     if parts and parts[0] in FAMILIES:
         if len(parts) == 1:
             return Family(parts[0], None)
         if len(parts) == 2 and re.fullmatch(r"\d+(?:\.\d+)*", parts[1]):
             return Family(parts[0], tuple(map(int, parts[1].split("."))))
-    raise argparse.ArgumentTypeError(f"unknown model {value!r}. Use sonnet 5.5, sol, or a model ID")
+    raise argparse.ArgumentTypeError(
+        f"unknown model {value!r}. Use sonnet 5.5, sol, cli sonnet, or a model ID")
 
 
 def select_model(family: Family, available: Iterable[str]) -> Model:
@@ -160,15 +164,19 @@ def main(argv: list[str] | None = None) -> int:
                      "Evaluate one model, for example 'sonnet 5.5', sol, or replay."),
     )
     parser.add_argument("--compare", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--cli", action="store_true",
+                        help="With --compare and no models, compare Sonnet and Opus through the "
+                             "Claude CLI. No API key needed.")
     parser.add_argument("--required-keys", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("selectors", nargs="*", metavar="MODEL", help=(
         "Quote each versioned model name, for example 'sonnet 5.5' 'sol 6.2'." if compare else
-        "Use a family name, a family and version, or an exact API model ID."
+        "Use a family name, a family and version, an exact API model ID, "
+        "or 'cli sonnet' / 'cli opus' to run through the Claude CLI with no key."
     ))
     add_run_arguments(parser)
     args = parser.parse_intermixed_args(argv)
     if compare:
-        names = args.selectors or ["sonnet", "sol"]
+        names = args.selectors or (["cli sonnet", "cli opus"] if args.cli else ["sonnet", "sol"])
         if len(names) != 2:
             parser.error("provide two model selectors, quoting each name that contains spaces")
     else:
@@ -178,6 +186,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         selectors = [parse_selector(name) for name in names]
+        if any(s.provider == "claude-cli" for s in selectors) and not shutil.which("claude"):
+            raise ValueError("The claude command is not on PATH. Install Claude Code and log in.")
         providers = dict.fromkeys(s.provider for s in selectors if s.provider in KEYS)
         for provider in providers:
             if find_spec(provider) is None:

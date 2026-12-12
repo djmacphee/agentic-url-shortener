@@ -106,6 +106,31 @@ python -m orchestrator run ambiguous --provider anthropic --fallback-provider re
 The default model is `claude-opus-5-5` (override with `ORCH_ANTHROPIC_MODEL`). Add `--record`
 to save live responses as replay fixtures.
 
+### Building something other than the shortener
+
+What the agents build is set by a project file in `projects/`; `projects/shortener.yaml` is the
+default. To target another Python project, add a file such as `projects/todo.yaml`:
+
+```yaml
+name: todo
+description: a FastAPI to-do service (Pydantic 2, pytest)   # used in every agent prompt
+packages: [todo]                        # the only source folders agents may change
+allowed_packages: [fastapi, starlette, pydantic, httpx, pytest]   # what agents may import
+approval_paths: [todo/settings.py]      # extra files that need a person's approval
+test_instructions: Use fastapi.testclient.TestClient against todo.app.app.
+```
+
+Then write a scenario with `project: todo` and run it with a live provider (replay only has
+responses for the three built-in scenarios):
+
+```bash
+python -m orchestrator run path/to/todo-scenario.yaml --provider anthropic --approval interactive
+```
+
+Projects must be Python, with top-level packages and pytest tests in `tests/`. Install the allowed
+packages in this environment first, because the tests run in it. A project can add rules but
+cannot remove the built-in ones, and a run keeps the project settings it started with.
+
 ### Model evaluation
 
 Run `python -m evals` for the replay baseline or `bash evals/compare-models.sh` to compare the latest
@@ -117,7 +142,8 @@ runs, pinned versions, and the independent API checks used for all three scenari
 ```
 orchestrator/   engine.py (control loop) · graph.py · pipeline.py (SDLC graph) · state.py ·
                 gates.py · policy.py · recovery.py · audit.py · metrics.py · gitops.py ·
-                codebase.py · builtins.py · approvals.py · runtime.py · cli.py
+                project.py · codebase.py · builtins.py · approvals.py · runtime.py · cli.py
+projects/       what the agents build: packages, allowed dependencies, prompt text
 agents/         roles.py (agent prompts) · schemas.py (I/O contracts) · llm/ (provider adapters)
 shortener/      FastAPI service: api/ · services/ · middleware/ · models.py · schemas.py
 dashboard/      read-only run viewer
@@ -144,6 +170,6 @@ when idle, so the first request after a pause is slow.
 
 ## Testing approach
 
-69 tests, 83% line coverage, run in CI on Python 3.11–3.13 together with ruff, mypy and a check
+105 tests, 89% line coverage, run in CI on Python 3.11–3.13 together with ruff, mypy and a check
 that fixtures have not drifted from the reference code. Details, limitations and trade-offs are
 in the [engineering summary](docs/ENGINEERING_SUMMARY.md#validation-approach).

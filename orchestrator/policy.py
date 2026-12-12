@@ -76,6 +76,8 @@ DANGEROUS_CODE = {
 class PolicyConfig:
     """Tunable limits and path rules for the policy engine.
 
+    The defaults fit any target project. `Project.policy_config` adds the project-specific ones.
+
     Attributes:
         protected_paths: Glob patterns agents may never modify.
         approval_paths: Glob patterns whose changes need human approval.
@@ -86,17 +88,16 @@ class PolicyConfig:
         extra: Free-form extension settings, unused by the built-in rules.
     """
     protected_paths: tuple[str, ...] = (
-        ".git/*", ".github/*", "orchestrator/*", "agents/*", ".env*", "*.pem", "*.key",
+        ".git/*", ".github/*", "orchestrator/*", "agents/*", "projects/*", ".env*", "*.pem",
+        "*.key",
     )
     approval_paths: tuple[str, ...] = (
-        "pyproject.toml", "requirements*.txt", "Dockerfile", "render.yaml", "shortener/config.py",
+        "pyproject.toml", "requirements*.txt", "Dockerfile",
     )
     max_files: int = 25
     max_changed_lines: int = 1500
-    local_packages: frozenset[str] = frozenset({"shortener", "tests"})
-    dependency_allowlist: frozenset[str] = frozenset(
-        {"fastapi", "starlette", "pydantic", "sqlalchemy", "uvicorn", "pytest", "httpx"}
-    )
+    local_packages: frozenset[str] = frozenset({"tests"})
+    dependency_allowlist: frozenset[str] = frozenset({"pytest"})
     extra: dict = field(default_factory=dict)
 
 

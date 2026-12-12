@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from orchestrator.codebase import build_index
 from orchestrator.policy import PolicyEngine
+from orchestrator.project import Project
 from orchestrator.runners import run_pytest
 from orchestrator.types import FileChange, PermanentError, StageResult
 
@@ -15,18 +16,19 @@ if TYPE_CHECKING:
     from orchestrator.engine import Handler, StageContext
 
 
-def make_builtin_handlers(policy: PolicyEngine) -> dict[str, Handler]:
+def make_builtin_handlers(policy: PolicyEngine, project: Project) -> dict[str, Handler]:
     """Build the stage handlers that need no AI model.
 
     Args:
         policy: Policy engine the security scan uses.
+        project: Target project whose packages are indexed.
 
     Returns:
         Mapping of handler name to handler: `codebase_index`, `run_tests`, `security_scan`,
         `docs_template` and `merge`.
     """
     def codebase_index(ctx: StageContext) -> StageResult:
-        """Index the shortener package in the workspace.
+        """Index the project's packages in the workspace.
 
         Args:
             ctx: Context of the running stage.
@@ -34,8 +36,8 @@ def make_builtin_handlers(policy: PolicyEngine) -> dict[str, Handler]:
         Returns:
             The index plus a summary and a `greenfield` flag.
         """
-        files = ctx.workspace.read_files(("shortener/",))
-        index = build_index(files)
+        files = ctx.workspace.read_files(project.source_paths)
+        index = build_index(files, project.packages)
         summary = (f"{len(index['modules'])} modules, {len(index['routes'])} routes, "
                    f"{len(index['models'])} ORM models")
         return StageResult(output={"summary": summary, "greenfield": not index["modules"],

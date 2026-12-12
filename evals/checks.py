@@ -11,6 +11,9 @@ from orchestrator.graph import Graph, GraphError, Stage
 from orchestrator.runners import scrubbed_env
 from orchestrator.state import StageRecord
 
+CLARIFICATION_CHECK = "stakeholder clarification precedes design"
+CONTRACT_CHECK = "independent API contract"
+
 
 def _valid_task_plan(tasks: list[dict[str, Any]]) -> bool:
     """Check that a design task plan has all three owners and a valid dependency graph.
@@ -105,7 +108,7 @@ def orchestration_checks(
     if scenario == "ambiguous":
         clarified = first("input_received", "clarify")
         design_started = first("stage_started", "design")
-        checks["stakeholder clarification precedes design"] = (
+        checks[CLARIFICATION_CHECK] = (
             clarified is not None and design_started is not None and clarified < design_started
         )
         checks["amendment replans requirements and reuses the codebase index"] = (
