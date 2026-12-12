@@ -16,6 +16,7 @@ from orchestrator.graph import Graph, GraphError, Stage
 from orchestrator.metrics import run_metrics
 from orchestrator.pipeline import build_sdlc_graph
 from orchestrator.policy import PolicyEngine, Severity
+from orchestrator.project import load_project
 from orchestrator.types import FileChange, StageStatus
 
 # --- graph ------------------------------------------------------------------------------------
@@ -94,7 +95,7 @@ def _rules(findings, severity=None) -> set[str]:
 
 def test_policy_blocks_secrets_dangerous_code_and_unknown_deps() -> None:
     """Policy blocks hardcoded secrets, dangerous calls and unlisted dependencies."""
-    p = PolicyEngine()
+    p = PolicyEngine(load_project("shortener").policy_config())
     code = ('import requests\nAPI_KEY = "sk-ant-abcdefghijklmnopqrstuvwxyz"\n'
             'eval(x)\nhttpx.get(u, verify=False)\n')
     rules = _rules(p.check_changes([FileChange(path="shortener/x.py", content=code)]),
@@ -105,7 +106,7 @@ def test_policy_blocks_secrets_dangerous_code_and_unknown_deps() -> None:
 
 def test_policy_scope_protected_paths_and_traversal() -> None:
     """Policy blocks protected paths, out-of-scope writes and path traversal."""
-    p = PolicyEngine()
+    p = PolicyEngine(load_project("shortener").policy_config())
     f = p.check_changes(
         [FileChange(path="orchestrator/engine.py", content=""),
          FileChange(path="docs/x.md", content=""),
@@ -117,7 +118,7 @@ def test_policy_scope_protected_paths_and_traversal() -> None:
 
 def test_policy_escalates_config_changes_and_test_deletion() -> None:
     """Config changes and test deletions need approval but are not blocked."""
-    p = PolicyEngine()
+    p = PolicyEngine(load_project("shortener").policy_config())
     f = p.check_changes([FileChange(path="shortener/config.py", content="X = 1\n"),
                          FileChange(path="tests/test_a.py", action="delete")])
     assert _rules(f, Severity.REQUIRE_APPROVAL) == {"change-control", "test-deletion"}
@@ -129,7 +130,8 @@ def test_policy_allows_reference_code() -> None:
     from orchestrator.scenarios import reference_files
 
     files = [FileChange(path=p, content=c) for p, c in reference_files().items()]
-    assert not _rules(PolicyEngine().check_changes(files), Severity.BLOCK)
+    p = PolicyEngine(load_project("shortener").policy_config())
+    assert not _rules(p.check_changes(files), Severity.BLOCK)
 
 
 # --- codebase reasoning ----------------------------------------------------------------------
@@ -139,7 +141,7 @@ def test_index_finds_routes_models_and_blast_radius() -> None:
     """The codebase index finds routes and models and computes the import blast radius."""
     from orchestrator.scenarios import reference_files
 
-    idx = build_index(reference_files())
+    idx = build_index(reference_files(), ("shortener",))
     assert {"POST", "GET"} <= {r["method"] for r in idx["routes"]}
     assert {m["class"] for m in idx["models"]} == {"Link", "Click", "IdempotencyRecord"}
     radius = blast_radius(idx, ["shortener.models"])

@@ -31,7 +31,7 @@ and docs.
 | API contract (OpenAPI 3) | `docs/openapi.json` (`make openapi`) |
 | Agent I/O contracts (Pydantic schemas) | `agents/schemas.py` |
 | DB schema | `shortener/models.py` |
-| Tests: shortener unit + integration, orchestrator unit, engine behaviour, e2e scenarios, dashboard | `tests/` (69 tests) |
+| Tests: shortener unit + integration, orchestrator unit, engine behaviour, e2e scenarios, dashboard | `tests/` (105 tests) |
 | Scenarios + replay fixtures (+ generator) | `scenarios/`, `scripts/build_fixtures.py` |
 | Read-only dashboard | `dashboard/app.py` |
 | CI (lint, types, tests on 3.11–3.13, fixture drift check) | `.github/workflows/ci.yml` |
@@ -54,7 +54,7 @@ and docs.
 | 4. Audit-grade observability | hash-chained JSONL, actor on every entry, `--verify` | `test_audit_*` |
 | 4. Reliability metrics | success rate, retries, rollbacks, fallbacks, MTTR, e2e and active latency | `orch report` |
 | 4. Dynamic re-planning | input-hash invalidation, lazy downstream re-check, reuse | `test_amendment_*`, ambiguous scenario |
-| 5. Production-quality outputs | layered service, typed, linted, 83% coverage, OpenAPI | CI |
+| 5. Production-quality outputs | layered service, typed, linted, 89% coverage, OpenAPI | CI |
 | 6. Validation and risk control | gates, policy, criteria coverage, test runs, security scan, [risk register](RISKS.md) | |
 | 7. Controlled autonomy | agents propose, the engine applies; scoped paths; humans approve schema and release; scripted approvals labelled | ARCHITECTURE §4 |
 | 8. Final summary | this document | |
@@ -91,7 +91,8 @@ security scan → release report built from verifiable facts → human release a
 
 * A single operator machine runs the orchestrator. Runs do not need distributed workers.
 * Python 3.11+ and git are available locally. The target system is Python.
-* The URL shortener is the only target. Prompts and policy are tuned to it (allowlist, paths).
+* Targets are Python projects with top-level packages and pytest tests. The URL shortener is the
+  default; `projects/*.yaml` sets the packages, allowlist, approval paths and prompt text for others.
 * "Human approval" in demos may be scripted, but is always labelled. Real use is
   `--approval deferred` or `--approval interactive`.
 * No authentication is required for the shortener prototype (recorded as a risk).
@@ -106,6 +107,8 @@ security scan → release report built from verifiable facts → human release a
   execution. Production path: Temporal (ADR 0001).
 * **Prompt injection** from repository content is contained (agents cannot execute anything, and
   every change is gated and human-approved) but not detected.
+* **A second target is proven in replay only:** a small to-do package runs end to end in
+  `test_second_project_runs_end_to_end`. No other project has been built with a live model.
 * **Policy is pattern-based:** it complements real SAST and dependency scanning (Bandit/Semgrep,
   pip-audit), it does not replace them.
 * **Shortener:** per-instance rate limiter, no migrations (Alembic), idempotency keys never

@@ -64,6 +64,8 @@ class StageContext:
         invocation: 1-based count of handler invocations for the stage across the run.
         feedback: Feedback from a failed gate or rework to act on, if any.
         options: Engine-wide options from the configuration.
+        clarifications: Every stakeholder answer given during the run, oldest first. Unlike the
+            clarify stage's output, these survive a replan that skips that stage.
     """
 
     run_id: str
@@ -78,6 +80,7 @@ class StageContext:
     invocation: int = 1
     feedback: str | None = None
     options: dict[str, Any] = field(default_factory=dict)
+    clarifications: list[dict[str, str]] = field(default_factory=list)
 
 
 Handler = Callable[[StageContext], StageResult | Awaitable[StageResult]]
@@ -96,6 +99,7 @@ class EngineConfig:
         scripted_events: Events to inject after named stages, each with after_stage, text
             and optionally actor.
         options: Free-form options passed to handlers through the stage context.
+        project: Target-project settings, saved with the run and written to the audit log.
     """
 
     runs_root: Path
@@ -104,6 +108,7 @@ class EngineConfig:
     backoff_scale: float = 1.0  # tests use 0 to skip sleeping
     scripted_events: list[dict[str, Any]] = field(default_factory=list)
     options: dict[str, Any] = field(default_factory=dict)
+    project: dict[str, Any] = field(default_factory=dict)
 
 
 class Engine:
@@ -179,6 +184,7 @@ class Engine:
         self.state.create_run(
             run_id, scenario, requirement, str(ws_root),
             {"branch": branch, "base_branch": ws.base_branch, "fired_events": [],
+             "project": self.config.project,
              "graph": {sid: s.to_dict() for sid, s in self.graph.stages.items()}},
             list(self.graph.order),
         )
@@ -226,7 +232,7 @@ class Engine:
         self.audit.append(
             "run_resumed" if resumed else "run_started",
             scenario=run.scenario, requirement=run.requirement, workspace=run.workspace,
-            branch=self.ws.branch, base_sha=run.base_sha,
+            branch=self.ws.branch, base_sha=run.base_sha, project=self.config.project,
             graph=self.graph.to_mermaid() if not resumed else None,
         )
         self.state.update_run(run_id, status=RunStatus.RUNNING)
@@ -350,6 +356,7 @@ class Engine:
             run_id=run_id, scenario=run.scenario, stage=stage, requirement=run.requirement,
             upstream=upstream, workspace=self.ws, run_dir=self.run_dir, lineage=lineage,
             feedback=stages[stage.id].feedback, options=self.config.options,
+            clarifications=self.state.clarifications(run_id),
         )
 
     async def _replan(self, run_id: str) -> None:
@@ -866,7 +873,9 @@ class Engine:
                 return
             answers, actor = got.answers, got.actor
             self.state.record_decision(run_id, stage.id, input_hash, "input",
-                                       {"answers": answers}, actor)
+                                       {"answers": answers,
+                                        "questions": {q["id"]: q["question"] for q in questions}},
+                                       actor)
         assumptions = {a["id"]: a.get("default_assumption", "")
                        for a in ambiguities if not a.get("blocking")}
         self.audit.append("input_received", actor=actor, stage=stage.id, answers=answers,

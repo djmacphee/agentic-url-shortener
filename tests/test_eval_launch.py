@@ -80,3 +80,27 @@ def test_unavailable_requested_version_fails_instead_of_falling_back() -> None:
     """An unavailable pinned family version raises a selection error."""
     with pytest.raises(ValueError, match=r"sonnet 5\.5"):
         launch.select_model(launch.Family("sonnet", (5, 5)), ["claude-sonnet-5-6"])
+
+
+def test_cli_selectors_need_no_keys_or_catalog(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`cli` selectors and `--compare --cli` pick Claude CLI models without credentials."""
+    monkeypatch.setattr(launch.shutil, "which", lambda _: "claude")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    resolved: list[Model] = []
+
+    def run_matrix(models: list[Model], **kwargs: object) -> int:
+        """Capture the models selected by the CLI without running the engine."""
+        resolved.extend(models)
+        return 0
+
+    monkeypatch.setattr(launch, "run_matrix", run_matrix)
+    assert launch.main(["cli", "opus"]) == 0
+    assert launch.main(["--compare", "--cli"]) == 0
+    assert resolved == [Model("claude-cli", "opus"), Model("claude-cli", "sonnet"),
+                        Model("claude-cli", "opus")]
+    capsys.readouterr()
+    assert launch.main(["--required-keys", "--compare", "--cli"]) == 0
+    assert capsys.readouterr().out == ""

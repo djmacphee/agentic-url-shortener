@@ -25,6 +25,7 @@ from orchestrator.builtins import make_builtin_handlers
 from orchestrator.engine import Engine, EngineConfig
 from orchestrator.pipeline import CONDITIONS, build_sdlc_graph
 from orchestrator.policy import PolicyEngine
+from orchestrator.project import Project, load_project
 from orchestrator.scenarios import RECORDED_DIR, REPO_ROOT, Scenario
 from orchestrator.state import StateStore
 
@@ -74,6 +75,10 @@ def make_provider(
         from agents.llm.anthropic_provider import AnthropicProvider
 
         provider = AnthropicProvider(model=model)
+    elif name == "claude-cli":
+        from agents.llm.claude_cli_provider import ClaudeCliProvider
+
+        provider = ClaudeCliProvider(model=model)
     elif name == "openai":
         from agents.llm.openai_provider import OpenAIProvider
 
@@ -124,6 +129,7 @@ def build_engine(
     backoff_scale: float = 1.0,
     gateway: HumanGateway | None = None,
     inject_faults: bool = True,
+    project: Project | None = None,
 ) -> tuple[Engine, StateStore]:
     """Build a fully wired engine for a scenario.
 
@@ -143,6 +149,7 @@ def build_engine(
         backoff_scale: Multiplier on retry backoff delays.
         gateway: Gateway to use instead of one made from `approval`.
         inject_faults: Apply the scenario's injected faults to the provider.
+        project: Target project. Defaults to the one the scenario names.
 
     Returns:
         The engine and its state store.
@@ -152,16 +159,18 @@ def build_engine(
     llm = make_provider(provider, fallback_provider, record, model=model)
     if inject_faults and scenario.faults:
         llm = FaultInjectingProvider(llm, scenario.faults)
-    policy = PolicyEngine()
-    handlers = {**make_builtin_handlers(policy), **make_agent_handlers(llm)}
+    project = project or load_project(scenario.project)
+    policy = PolicyEngine(project.policy_config())
+    handlers = {**make_builtin_handlers(policy, project), **make_agent_handlers(llm, project)}
     engine = Engine(
-        graph=build_sdlc_graph(),
+        graph=build_sdlc_graph(project),
         handlers=handlers,
         conditions=CONDITIONS,
         state=state,
         gateway=gateway or make_gateway(approval, scenario, approver),
         policy=policy,
         config=EngineConfig(runs_root=root, scripted_events=scenario.events,
-                            options=options or {}, backoff_scale=backoff_scale),
+                            options=options or {}, backoff_scale=backoff_scale,
+                            project=project.model_dump(mode="json")),
     )
     return engine, state

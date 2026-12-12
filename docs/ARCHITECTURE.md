@@ -41,6 +41,7 @@ There are two products in this repository:
 | `orchestrator/` | The workflow engine: graph, state, gates, policy, recovery, replanning, audit, metrics, CLI |
 | `agents/` | Agent roles (prompt + schema) and the model-provider interface with its adapters |
 | `shortener/` | The target system: a FastAPI URL shortener. It is also the reference implementation the replay fixtures are generated from |
+| `projects/` | Target-project settings (YAML): packages, allowed dependencies, approval paths, prompt text. Loaded by `orchestrator/project.py` |
 | `dashboard/` | Read-only web view of runs |
 | `scenarios/` | Scenario definitions (YAML) and recorded model responses |
 
@@ -132,7 +133,8 @@ success -> SUCCEEDED, output hash stored, decisions written to the audit log wit
 |---|---|---|
 | **Agents only propose** | `agents/roles.py` | Agents return structured output and file changes. Only the engine writes to disk, and only after policy checks |
 | **Workspace isolation** | `orchestrator/gitops.py` | Each run works on branch `agent/<run-id>` in a fresh repo or a `git worktree`. `main` moves only when `merge` runs, after release approval |
-| **Change scope** | `Stage.allowed_paths` + policy | `implement` may touch `shortener/` only, `tests` only `tests/`, `docs` only `docs/` or the README. Orchestrator and CI files are protected |
+| **Change scope** | `Stage.allowed_paths` + policy | `implement` may touch only the project's packages (`shortener/` by default) and `requirements.txt`, `tests` only `tests/`, `docs` only `docs/` or the README. Orchestrator, project-settings and CI files are protected, and a project file can only add rules |
+| **Fixed rules per run** | `Engine.create_run` | The project settings are saved with the run and written to the audit log. A resume uses the saved copy |
 | **Security guardrails** | `orchestrator/policy.py` | Secrets, dangerous constructs (`eval`, `shell=True`, `verify=False`…), dependency allowlist, path traversal |
 | **Change control** | policy `REQUIRE_APPROVAL` | Config, deploy or dependency files, test deletion and very large diffs escalate to a human |
 | **Human checkpoints** | `clarify`, `schema_approval`, `release_approval` | Decisions are keyed by the stage's input hash: an approval does not survive a re-plan |

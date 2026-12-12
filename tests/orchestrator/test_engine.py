@@ -13,6 +13,7 @@ from orchestrator.audit import read_entries, verify
 from orchestrator.engine import Engine, EngineConfig, StageContext
 from orchestrator.graph import Graph, RetryPolicy, Stage
 from orchestrator.policy import PolicyEngine
+from orchestrator.project import load_project
 from orchestrator.state import StateStore
 from orchestrator.types import (
     FileChange,
@@ -263,3 +264,50 @@ def test_engine_refuses_unregistered_handlers(tmp_path: Path, missing: str) -> N
     with pytest.raises(ValueError, match="no handler"):
         Engine(Graph([Stage("a", missing)]), {}, {}, StateStore(tmp_path / "s.db"),
                ScriptedGateway(), PolicyEngine(), EngineConfig(runs_root=tmp_path))
+
+
+def test_clarification_answers_survive_a_replan_that_skips_clarify(tmp_path: Path) -> None:
+    """After an amendment, every agent still sees the answers given before it."""
+    from orchestrator.pipeline import has_blocking_ambiguities
+
+    def asks(ctx: StageContext) -> StageResult:
+        """Return requirements with one blocking question."""
+        return StageResult(output={"ambiguities": [
+            {"id": "A1", "question": "Existing links too?", "blocking": True}]})
+
+    def settled(ctx: StageContext) -> StageResult:
+        """Return requirements with nothing left to ask."""
+        return StageResult(output={"ambiguities": []})
+
+    script = Script({"req": [asks, settled]})
+    stages = [Stage("requirements", "req", reads_requirement=True),
+              Stage("clarify", "clarification", deps=("requirements",), kind="human",
+                    condition="ask"),
+              Stage("design", "design", deps=("requirements", "clarify")),
+              Stage("build", "build", deps=("design",))]
+    engine, state = make_engine(tmp_path, stages, script,
+                                gateway=ScriptedGateway(answers={"A1": "New links only"}))
+    engine.conditions["ask"] = has_blocking_ambiguities
+    assert run(engine) == RunStatus.SUCCEEDED
+    assert script.calls["req"][0].clarifications == []
+
+    state.add_event("r1", "amend_requirement", {"text": "also X"}, "human:bob")
+    assert run(engine) == RunStatus.SUCCEEDED
+    assert state.stage("r1", "clarify").status == StageStatus.SKIPPED
+    for stage in ("req", "design", "build"):
+        (kept,) = script.calls[stage][-1].clarifications
+        assert (kept["question"], kept["answer"]) == ("Existing links too?", "New links only")
+
+
+def test_every_agent_prompt_includes_stakeholder_decisions(tmp_path: Path) -> None:
+    """Each agent role renders the stakeholder's answers into its prompt."""
+    from agents.roles import make_agent_handlers
+
+    script = Script({})
+    engine, _ = make_engine(tmp_path, [Stage("a", "a")], script)
+    assert run(engine) == RunStatus.SUCCEEDED
+    ctx = script.calls["a"][0]
+    ctx.clarifications = [{"question": "Scope?", "answer": "New links only",
+                           "answered_by": "human:bob"}]
+    for agent in make_agent_handlers(None, load_project()).values():
+        assert "New links only" in agent.prompt(ctx), agent.name
