@@ -228,7 +228,11 @@ class Graph:
         return seen
 
     def ready(self, statuses: Mapping[str, StageStatus]) -> list[str]:
-        """Return the pending stages whose dependencies are all satisfied.
+        """Return the pending stages whose upstream ancestors are all satisfied.
+
+        Checking every transitive ancestor (not only direct dependencies) prevents downstream
+        stages from starting on stale outputs while an invalidated ancestor is re-running
+        during a lazy replan.
 
         Args:
             statuses: Current status by stage id. A missing stage counts as pending.
@@ -240,7 +244,9 @@ class Graph:
             sid
             for sid in self.order
             if statuses.get(sid, StageStatus.PENDING) == StageStatus.PENDING
-            and all(statuses.get(d, StageStatus.PENDING).satisfied for d in self.stages[sid].deps)
+            and all(
+                statuses.get(u, StageStatus.PENDING).satisfied for u in self.upstream(sid)
+            )
         ]
 
     def parallel_groups(self) -> list[list[str]]:

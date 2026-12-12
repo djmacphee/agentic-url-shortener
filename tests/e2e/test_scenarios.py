@@ -83,6 +83,7 @@ def test_ambiguous_clarify_replan_policy(tmp_path: Path) -> None:
     blocked = _events(entries, "policy_blocked")[0]["data"]["findings"]
     assert blocked[0]["rule"] == "code:tls-verify-disabled"
     assert _events(entries, "policy_escalated")
+    assert state.stage("run", "docs").invocations == 1  # never ran on stale pre-amendment design
     merged = subprocess.run(["git", "show", "main:shortener/services/url_validation.py"], cwd=ws,
                             capture_output=True, text=True, check=True).stdout
     assert "verify=False" not in merged and "BlockedDomainError" in merged

@@ -110,8 +110,11 @@ def test_second_project_runs_end_to_end(tmp_path: Path, monkeypatch) -> None:
     _record(recorded, "requirements", summary="s", problem_statement="p", functional=["load"],
             non_functional=[], acceptance_criteria=[{"id": "AC1", "criterion": "loads a list"}],
             risk_level="low")
-    _record(recorded, "design", summary="s", approach="a", components=["todo"], tasks=[],
-            risks=[], test_strategy="unit")
+    _record(recorded, "design", summary="s", approach="a", components=["todo"], risks=[],
+            test_strategy="unit", tasks=[
+                {"id": "T1", "title": "load", "owner_stage": "implement"},
+                {"id": "T2", "title": "test", "owner_stage": "tests", "depends_on": ["T1"]},
+                {"id": "T3", "title": "docs", "owner_stage": "docs", "depends_on": ["T1"]}])
     _record(recorded, "implement", summary="s", rationale="r", changes=[
         {"path": "todo/__init__.py",
          "content": "import yaml\n\n\ndef load(text):\n    return yaml.safe_load(text)\n"}])

@@ -8,8 +8,9 @@ retry with feedback (or a rework of an upstream stage).
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from orchestrator.graph import Graph, GraphError, Stage
 from orchestrator.runners import compile_python
 
 if TYPE_CHECKING:
@@ -130,6 +131,47 @@ def deployment_succeeded(_: StageContext, result: StageResult | None) -> tuple[b
     return ok, out.get("summary", "no deployment result")
 
 
+def validate_task_plan(tasks: list[dict[str, Any]]) -> tuple[bool, str]:
+    """Validate that a design task plan covers all three owners and forms an acyclic graph.
+
+    Args:
+        tasks: Task dicts with ``id``, ``title``, ``owner_stage`` and optional ``depends_on``.
+
+    Returns:
+        A pair of whether the plan is valid and a short summary or failure reason.
+    """
+    if not tasks:
+        return False, "task plan is empty"
+    required_owners = {"implement", "tests", "docs"}
+    owners = {t.get("owner_stage") for t in tasks}
+    if owners != required_owners:
+        missing = sorted(required_owners - owners)
+        extra = sorted(o for o in owners - required_owners if o is not None)
+        return False, (
+            f"task owners must cover implement/tests/docs (missing={missing}, extra={extra})"
+        )
+    if not all(str(t.get("id", "")).strip() and str(t.get("title", "")).strip() for t in tasks):
+        return False, "every task must have a non-empty id and title"
+    try:
+        Graph(Stage(t["id"], t["owner_stage"], tuple(t.get("depends_on", ()))) for t in tasks)
+    except GraphError as exc:
+        return False, f"invalid task dependency graph: {exc}"
+    return True, f"{len(tasks)} valid tasks"
+
+
+def valid_task_plan(_: StageContext, result: StageResult | None) -> tuple[bool, str]:
+    """Check that the design stage produced a valid, acyclic task decomposition.
+
+    Args:
+        result: The design stage result, whose `tasks` output lists decomposed work items.
+
+    Returns:
+        A pair of whether the gate passed and a detail message.
+    """
+    tasks = (result.output if result else {}).get("tasks", [])
+    return validate_task_plan(tasks)
+
+
 GATES: dict[str, GateFn] = {
     "deployment_succeeded": deployment_succeeded,
     "requirements_clear": requirements_clear,
@@ -138,4 +180,5 @@ GATES: dict[str, GateFn] = {
     "tests_pass": tests_pass,
     "no_blocking_findings": no_blocking_findings,
     "acceptance_criteria_covered": acceptance_criteria_covered,
+    "valid_task_plan": valid_task_plan,
 }

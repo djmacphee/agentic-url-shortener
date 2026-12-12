@@ -15,6 +15,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from fnmatch import fnmatch
+from pathlib import PurePosixPath
 
 from orchestrator.gitops import UnsafePathError, safe_relpath
 from orchestrator.types import FileChange
@@ -85,6 +86,7 @@ class PolicyConfig:
         max_changed_lines: Number of written lines above which approval is required.
         local_packages: Top-level packages that may be imported without being allowlisted.
         dependency_allowlist: Third-party packages agent code may import.
+        blocked_stdlib: Standard-library modules agents may not import (process/socket/FFI).
         extra: Free-form extension settings, unused by the built-in rules.
     """
     protected_paths: tuple[str, ...] = (
@@ -98,7 +100,40 @@ class PolicyConfig:
     max_changed_lines: int = 1500
     local_packages: frozenset[str] = frozenset({"tests"})
     dependency_allowlist: frozenset[str] = frozenset({"pytest"})
+    blocked_stdlib: frozenset[str] = frozenset({"subprocess", "ctypes", "socket", "pty"})
     extra: dict = field(default_factory=dict)
+
+
+def _matches_path_pattern(path: str, pattern: str) -> bool:
+    """Match a POSIX path against a glob pattern, matching bare patterns against the basename.
+
+    Args:
+        path: Normalised POSIX relative path.
+        pattern: Glob pattern. Patterns without `/` match either the full path or the filename.
+
+    Returns:
+        True when the path matches the pattern.
+    """
+    if fnmatch(path, pattern):
+        return True
+    if "/" not in pattern:
+        return fnmatch(PurePosixPath(path).name, pattern)
+    return False
+
+
+def _path_in_scope(path: str, allowed_paths: tuple[str, ...]) -> bool:
+    """Report whether a path falls within the stage's allowed scope.
+
+    Entries ending in `/` act as directory prefixes; all other entries require an exact match.
+
+    Args:
+        path: Normalised POSIX relative path.
+        allowed_paths: Allowed directory prefixes or exact file paths.
+
+    Returns:
+        True when the path is permitted by at least one scope entry.
+    """
+    return any(path.startswith(p) if p.endswith("/") else path == p for p in allowed_paths)
 
 
 class PolicyEngine:
@@ -137,13 +172,13 @@ class PolicyEngine:
             except UnsafePathError as exc:
                 findings.append(Finding("path-safety", Severity.BLOCK, ch.path, str(exc)))
                 continue
-            if any(fnmatch(ch.path, pat) for pat in self.config.protected_paths):
+            if any(_matches_path_pattern(ch.path, pat) for pat in self.config.protected_paths):
                 findings.append(Finding("protected-path", Severity.BLOCK, ch.path,
                                         "agents may not modify this path"))
-            if allowed_paths and not any(ch.path.startswith(p) for p in allowed_paths):
+            if allowed_paths and not _path_in_scope(ch.path, allowed_paths):
                 findings.append(Finding("out-of-scope", Severity.BLOCK, ch.path,
                                         f"stage may only change {', '.join(allowed_paths)}"))
-            if any(fnmatch(ch.path, pat) for pat in self.config.approval_paths):
+            if any(_matches_path_pattern(ch.path, pat) for pat in self.config.approval_paths):
                 findings.append(Finding("change-control", Severity.REQUIRE_APPROVAL, ch.path,
                                         "deployment/config file changed"))
             if ch.action == "delete":
@@ -165,7 +200,8 @@ class PolicyEngine:
     def scan_content(self, path: str, content: str) -> list[Finding]:
         """Scan file content for credentials and, in Python files, dangerous code and imports.
 
-        Dangerous constructs are warnings in tests and blocking elsewhere.
+        Dangerous constructs are blocking in every Python file, including tests, because tests
+        are executed directly during verification.
 
         Args:
             path: Path of the file, used for reporting and to select Python checks.
@@ -180,23 +216,22 @@ class PolicyEngine:
                 findings.append(Finding(f"secret:{rule}", Severity.BLOCK, path,
                                         "possible credential in source"))
         if path.endswith(".py"):
-            is_test = path.startswith("tests/")
             for rule, pattern in DANGEROUS_CODE.items():
                 if pattern.search(content):
-                    sev = Severity.WARN if is_test else Severity.BLOCK
-                    findings.append(Finding(f"code:{rule}", sev, path, "dangerous construct"))
+                    findings.append(Finding(f"code:{rule}", Severity.BLOCK, path,
+                                            "dangerous construct"))
             findings.extend(self._check_imports(path, content))
         return findings
 
     def _check_imports(self, path: str, content: str) -> list[Finding]:
-        """Flag imports of packages that are neither stdlib, local nor allowlisted.
+        """Flag disallowed stdlib modules and packages outside the dependency allowlist.
 
         Args:
             path: Path of the Python file, used for reporting.
             content: Source text to parse.
 
         Returns:
-            One blocking finding per disallowed top-level package. Empty if the source does not
+            One blocking finding per disallowed module or package. Empty if the source does not
             parse, because the compile gate reports syntax errors.
         """
         try:
@@ -209,12 +244,22 @@ class PolicyEngine:
                 roots.update(a.name.split(".")[0] for a in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
                 roots.add(node.module.split(".")[0])
-        allowed = self._stdlib | self.config.local_packages | self.config.dependency_allowlist
-        return [
+        findings = [
+            Finding("blocked-stdlib", Severity.BLOCK, path,
+                    f"import of disallowed stdlib module {name!r}")
+            for name in sorted(roots & self.config.blocked_stdlib)
+        ]
+        allowed = (
+            (self._stdlib - self.config.blocked_stdlib)
+            | self.config.local_packages
+            | self.config.dependency_allowlist
+        )
+        findings.extend(
             Finding("dependency-allowlist", Severity.BLOCK, path,
                     f"import of non-allowlisted package {name!r}")
-            for name in sorted(roots - allowed)
-        ]
+            for name in sorted((roots - self.config.blocked_stdlib) - allowed)
+        )
+        return findings
 
 
 def summarise(findings: list[Finding]) -> str:

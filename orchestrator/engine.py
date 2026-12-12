@@ -215,16 +215,17 @@ class Engine:
         self.kill.install_signal_handler()
         resumed = bool(self.audit.entries())
 
-        # Crash or pause recovery: anything in flight or waiting is re-evaluated from scratch.
-        # Human decisions are stored, so a waiting stage resolves immediately if a human acted.
+        # Crash or pause recovery: anything in flight, or a human checkpoint waiting on a
+        # decision, is re-evaluated from scratch. Stored human decisions resolve immediately.
+        # Non-human stages paused on a policy escalation are resolved below instead.
         for sid, rec in self.state.stages(run_id).items():
             if rec.status == StageStatus.RUNNING or (
-                rec.status.waiting_on_human and not rec.commit_sha
+                rec.status.waiting_on_human and self.graph.stages[sid].kind == "human"
             ):
                 self.state.update_stage(run_id, sid, status=StageStatus.PENDING)
         self.ws.reset_hard(self.ws.head())  # drop any uncommitted partial writes
         self._pending_rebuild = False
-        self.resolve_escalations(run_id)
+        await self.resolve_escalations(run_id)
         if self._pending_rebuild:
             await self._rebuild_workspace(run_id, exclude=set(),
                                           reason="policy escalation rejected by human")
@@ -606,15 +607,49 @@ class Engine:
             return True
         return False
 
+    async def _apply_and_gate(
+        self, run_id: str, stage: Stage, ctx: StageContext, result: StageResult
+    ) -> None:
+        """Apply and commit proposed changes under the workspace lock, then run exit gates.
+
+        Rolls the workspace back to the pre-stage commit if any exit gate fails. Stores the
+        commit SHA on ``result.output["_commit"]``.
+
+        Args:
+            run_id: The run identifier.
+            stage: The mutating stage whose changes are being landed.
+            ctx: The stage context passed to exit gates.
+            result: The handler result containing file changes to apply.
+
+        Raises:
+            GateFailure: An exit gate rejected the landed changes (after rollback).
+        """
+        async with self._ws_lock:
+            pre = self.ws.head()
+            self.ws.apply(result.changes)
+            sha = self.ws.commit(
+                f"{stage.id}: {result.output.get('summary', 'agent change')[:72]}\n\n"
+                f"run={run_id} stage={stage.id} invocation={ctx.invocation}"
+            )
+            try:
+                self._run_exit_gates(stage, ctx, result)
+            except GateFailure:
+                self.ws.reset_hard(pre)
+                self.audit.append("rollback", stage=stage.id, reason="exit gate failed",
+                                  from_sha=sha, to_sha=pre)
+                raise
+        result.output["_commit"] = sha
+
     async def _accept(
         self, run_id: str, stage: Stage, ctx: StageContext, result: StageResult
     ) -> str | None:
         """Validate a handler result and land it in the workspace.
 
-        For mutating stages, checks the changes against policy, applies and commits them under
-        the workspace lock, then runs the exit gates, rolling the commit back if one fails.
-        Non-mutating stages only run the exit gates. A policy escalation asks for human
-        approval. Writes to the audit log, the state store and the git workspace.
+        For mutating stages, checks the changes against policy (including human approval for
+        any policy escalation) before anything touches disk, then applies and commits them
+        under the workspace lock and runs exit gates, rolling back if a gate fails.
+        Non-mutating stages only run the exit gates. Writes to the audit log, the state store
+        and the git workspace.
 
         Args:
             run_id: The run identifier.
@@ -630,37 +665,21 @@ class Engine:
             GateFailure: A policy block or an exit gate rejected the result.
             PermanentError: A human rejected a policy escalation.
         """
-        escalations = []
-        if stage.mutates_workspace:
-            findings = self.policy.check_changes(result.changes, stage.allowed_paths)
-            blocking = [f for f in findings if f.severity == Severity.BLOCK]
-            escalations = [f for f in findings if f.severity == Severity.REQUIRE_APPROVAL]
-            warnings = [f for f in findings if f.severity == Severity.WARN]
-            if warnings:
-                self.audit.append("policy_warning", stage=stage.id,
-                                  findings=[f.to_dict() for f in warnings])
-            if blocking:
-                self.audit.append("policy_blocked", stage=stage.id,
-                                  findings=[f.to_dict() for f in blocking])
-                raise GateFailure("policy", summarise(blocking))
-
-            async with self._ws_lock:
-                pre = self.ws.head()
-                self.ws.apply(result.changes)
-                sha = self.ws.commit(
-                    f"{stage.id}: {result.output.get('summary', 'agent change')[:72]}\n\n"
-                    f"run={run_id} stage={stage.id} invocation={ctx.invocation}"
-                )
-                try:
-                    self._run_exit_gates(stage, ctx, result)
-                except GateFailure:
-                    self.ws.reset_hard(pre)
-                    self.audit.append("rollback", stage=stage.id, reason="exit gate failed",
-                                      from_sha=sha, to_sha=pre)
-                    raise
-            result.output["_commit"] = sha
-        else:
+        if not stage.mutates_workspace:
             self._run_exit_gates(stage, ctx, result)
+            return None
+
+        findings = self.policy.check_changes(result.changes, stage.allowed_paths)
+        blocking = [f for f in findings if f.severity == Severity.BLOCK]
+        escalations = [f for f in findings if f.severity == Severity.REQUIRE_APPROVAL]
+        warnings = [f for f in findings if f.severity == Severity.WARN]
+        if warnings:
+            self.audit.append("policy_warning", stage=stage.id,
+                              findings=[f.to_dict() for f in warnings])
+        if blocking:
+            self.audit.append("policy_blocked", stage=stage.id,
+                              findings=[f.to_dict() for f in blocking])
+            raise GateFailure("policy", summarise(blocking))
 
         if escalations:
             self.audit.append("policy_escalated", stage=stage.id,
@@ -672,20 +691,22 @@ class Engine:
                                 summarise(escalations), "high"),
             )
             if decision is None:
+                pending_output = {
+                    **result.output,
+                    "_pending_decisions": list(result.decisions),
+                    "_pending_rationale": result.rationale,
+                }
                 self.state.update_stage(
-                    run_id, stage.id, status=StageStatus.AWAITING_APPROVAL, input_hash=input_hash,
-                    output=result.output, changes=result.changes,
-                    commit_sha=result.output.get("_commit"),
+                    run_id, stage.id, status=StageStatus.AWAITING_APPROVAL,
+                    input_hash=input_hash, output=pending_output, changes=result.changes,
+                    commit_sha=None,
                 )
                 self.audit.append("awaiting_human", stage=stage.id, kind="policy_approval")
                 return "awaiting"
             if not decision["approved"]:
-                async with self._ws_lock:
-                    self.ws.reset_hard(pre)
-                    self.audit.append("rollback", stage=stage.id,
-                                      reason="policy escalation rejected",
-                                      from_sha=result.output.get("_commit"), to_sha=pre)
                 raise PermanentError(f"policy escalation rejected by {decision['actor']}")
+
+        await self._apply_and_gate(run_id, stage, ctx, result)
         return None
 
     def _run_exit_gates(self, stage: Stage, ctx: StageContext, result: StageResult) -> None:
@@ -888,37 +909,59 @@ class Engine:
     # ======================================================================================
     # Resolving a paused policy escalation (on resume, after `orch approve`)
     # ======================================================================================
-    def resolve_escalations(self, run_id: str) -> None:
+    async def resolve_escalations(self, run_id: str) -> None:
         """Resolve policy-escalated stages whose approval has since been recorded.
 
-        An approved stage is marked SUCCEEDED. A rejected one is marked FAILED, its commit is
-        forgotten, and a workspace rebuild is flagged for the caller.
+        An approved stage lands its queued changes, runs exit gates, and is marked SUCCEEDED
+        with its original decisions and rationale preserved. If an exit gate fails after
+        approval, the commit is rolled back and the stage is queued to retry with feedback. A
+        rejected stage is marked FAILED without landing its changes.
 
         Args:
             run_id: The run identifier.
         """
         for sid, rec in self.state.stages(run_id).items():
-            if rec.status != StageStatus.AWAITING_APPROVAL or not rec.commit_sha:
+            stage = self.graph.stages[sid]
+            if rec.status != StageStatus.AWAITING_APPROVAL or stage.kind == "human":
                 continue
             stored = self.state.latest_decision(run_id, sid, rec.input_hash or "",
                                                 "policy_approval")
             if stored is None:
                 continue
-            stage = self.graph.stages[sid]
             if stored["payload"]["approved"]:
                 self.audit.append("approval_granted", actor=stored["actor"], stage=sid,
                                   kind="policy_approval", reason=stored.get("reason"))
-                result = StageResult(output=rec.output or {}, changes=rec.changes or [])
+                raw_output = dict(rec.output or {})
+                decisions = list(raw_output.pop("_pending_decisions", ()))
+                rationale = str(raw_output.pop("_pending_rationale", ""))
+                result = StageResult(
+                    output=raw_output, changes=rec.changes or [],
+                    rationale=rationale, decisions=decisions,
+                )
+                if not rec.commit_sha and stage.mutates_workspace:
+                    ctx = replace(self._context(run_id, stage), invocation=rec.invocations or 1)
+                    try:
+                        await self._apply_and_gate(run_id, stage, ctx, result)
+                    except GateFailure as exc:
+                        self.audit.append("gate_failed", stage=sid, gate=exc.gate,
+                                          detail=exc.detail[:4000], attempt=rec.attempts or 1)
+                        self.state.update_stage(
+                            run_id, sid, status=StageStatus.PENDING,
+                            feedback=exc.detail[:8000], changes=None, commit_sha=None,
+                        )
+                        continue
                 self._succeed(run_id, stage, rec.input_hash or "", stage.handler, result, 0.0)
             else:
                 self.audit.append("approval_rejected", actor=stored["actor"], stage=sid,
                                   kind="policy_approval", reason=stored.get("reason"))
                 if rec.commit_sha:
-                    # Undo the escalated commit, then keep every other stage's valid work.
+                    # Legacy compatibility: undo an escalated commit if one existed.
                     self.state.update_stage(run_id, sid, commit_sha=None, changes=None)
+                    self._pending_rebuild = True
+                else:
+                    self.state.update_stage(run_id, sid, changes=None)
                 self.state.update_stage(run_id, sid, status=StageStatus.FAILED,
                                         error="policy escalation rejected")
-                self._pending_rebuild = True
 
 
 def _approval_summary(stage: Stage, ctx: StageContext) -> str:

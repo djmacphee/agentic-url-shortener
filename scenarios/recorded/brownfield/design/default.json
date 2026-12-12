@@ -12,6 +12,46 @@
     "GET /{code} -> 410 when deactivated",
     "LinkOut gains `active: bool` (additive)"
   ],
+  "api_contracts": [
+    {
+      "method": "DELETE",
+      "path": "/links/{code}",
+      "status_codes": [
+        204,
+        404
+      ],
+      "request_fields": [],
+      "response_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/{code}",
+      "status_codes": [
+        302,
+        404,
+        410
+      ],
+      "request_fields": [],
+      "response_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/links/{code}",
+      "status_codes": [
+        200,
+        404
+      ],
+      "request_fields": [],
+      "response_fields": [
+        "code",
+        "short_url",
+        "target_url",
+        "created_at",
+        "expires_at",
+        "active"
+      ]
+    }
+  ],
   "schema_changes": [
     "ALTER TABLE links ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE"
   ],
