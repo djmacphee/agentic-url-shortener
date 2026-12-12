@@ -440,6 +440,20 @@ class Engine:
                 fired.append(i)
                 self.state.update_run(run_id, config={**run.config, "fired_events": fired})
 
+    def _read_existing(self, path: str) -> str | None:
+        """Read a file's current text from the run's workspace.
+
+        Args:
+            path: POSIX path relative to the workspace root.
+
+        Returns:
+            The text, or None if the file does not exist or cannot be read as text.
+        """
+        try:
+            return (self.ws.root / path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+
     async def _rebuild_workspace(self, run_id: str, exclude: set[str], reason: str) -> None:
         """Roll back the workspace to the run's base, then re-apply every still-valid stage.
 
@@ -675,7 +689,8 @@ class Engine:
             self._run_exit_gates(stage, ctx, result)
             return None
 
-        findings = self.policy.check_changes(result.changes, stage.allowed_paths)
+        findings = self.policy.check_changes(result.changes, stage.allowed_paths,
+                                             existing=self._read_existing)
         blocking = [f for f in findings if f.severity == Severity.BLOCK]
         escalations = [f for f in findings if f.severity == Severity.REQUIRE_APPROVAL]
         warnings = [f for f in findings if f.severity == Severity.WARN]

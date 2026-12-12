@@ -139,6 +139,44 @@ Projects must be Python, with top-level packages and pytest tests in `tests/`. I
 packages in this environment first, because the tests run in it. A project can add rules but
 cannot remove the built-in ones, and a run keeps the project settings it started with.
 
+### Scenario file reference
+
+A scenario is a YAML file in `scenarios/` (or any path). `run greenfield` loads
+`scenarios/greenfield.yaml`; `run path/to/file.yaml` loads that file. Unknown keys are an error.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | Short identifier; also names the folder of recorded responses in `scenarios/recorded/` |
+| `title` | yes | Human-readable title |
+| `kind` | yes | Category of work, for example `greenfield`, `brownfield`, `ambiguous` |
+| `requirement` | yes | The text given to the requirements stage |
+| `baseline` | no | Starting code: `empty` (default), `reference` (the shortener in this repo) or `reference+<seed>` (the shortener with a seeded defect from `SEEDS` in `orchestrator/scenarios.py`) |
+| `project` | no | Project name (`projects/<name>.yaml`) or path; defaults to the shortener |
+| `human_inputs` | no | Scripted answers to clarifying questions, keyed by question id (`A1: "..."`). Used by unattended runs; the audit log labels them as scripted |
+| `events` | no | Scripted stakeholder events: a list of `{after_stage, text, actor}`. Each amends the requirement after the named stage and triggers a replan |
+| `faults` | no | Failures injected into the model calls: a list of `{stage, invocations, kind, message}`, where `kind` is `transient` (retried) or `permanent`, and `invocations` lists which attempts fail (1 = first) |
+| `demonstrates` | no | Notes on what the scenario shows. Documentation only |
+
+`stage` in `faults` and `after_stage` in `events` are stage ids from the pipeline in
+`orchestrator/pipeline.py`: `requirements`, `codebase_index`, `clarify`, `design`,
+`schema_approval`, `implement`, `tests`, `docs`, `verify`, `security_scan`, `release_report`,
+`release_approval`, `merge`, and with `--deploy` `deploy_staging`, `deploy_approval`,
+`deploy_production`. The pipeline itself is defined in code, not in the scenario file.
+
+A minimal scenario:
+
+```yaml
+id: mything
+title: Add rate limiting to the shortener
+kind: feature
+baseline: reference
+requirement: |
+  Limit each client to 60 link creations per minute and return 429 when exceeded.
+```
+
+Run it with `python -m orchestrator run scenarios/mything.yaml --provider anthropic`. Replay mode
+needs recorded responses in `scenarios/recorded/<id>/<stage>/`; create them with `--record`.
+
 ### Model evaluation
 
 Run `python -m evals` for the replay baseline or `bash evals/compare-models.sh` to compare the latest
