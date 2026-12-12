@@ -157,3 +157,14 @@ def test_dashboard_sanitizes_markdown_and_caches_doc_index(
     assert first and len(first) == len(second)
     assert calls_after_first > 0
     assert git_calls == calls_after_first  # second call served from mtime cache
+
+
+def test_repo_tiles_link_to_github_and_use_github_counts() -> None:
+    """The PR tiles show GitHub's counts and link to GitHub's Pull requests page."""
+    from dashboard import repo
+    status = repo.RepoStatus("origin/main", [], 0, "", "now", 5, 21,
+                             "https://github.com/o/r", open_prs=3, merged_prs=7)
+    html = repo.render(status)
+    assert "href='https://github.com/o/r/pulls?q=is%3Apr+is%3Aopen'" in html
+    assert "<b>3</b><span class='muted'>open PRs" in html
+    assert "<b>7</b><span class='muted'>merged PRs" in html

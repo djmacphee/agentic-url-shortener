@@ -156,6 +156,9 @@ class RepoStatus:
         generated: Generation timestamp text.
         tests: Number of test functions found under tests/.
         commits: Number of commits reachable from HEAD.
+        repo_url: Web address of the GitHub repository, or "" if origin is not on GitHub.
+        open_prs: Number of open pull requests on GitHub, or None when GitHub is unavailable.
+        merged_prs: Number of merged pull requests on GitHub, or None when unavailable.
     """
     base: str
     branches: list[Branch]
@@ -164,24 +167,43 @@ class RepoStatus:
     generated: str
     tests: int
     commits: int
+    repo_url: str = ""
+    open_prs: int | None = None
+    merged_prs: int | None = None
 
 
-def _pull_requests() -> tuple[dict[str, PullRequest], str]:
+def _repo_url() -> str:
+    """Work out the GitHub web address of the repository from the `origin` remote.
+
+    Returns:
+        For example `https://github.com/owner/repo`, or "" when there is no GitHub origin.
+    """
+    code, remote = _git("remote", "get-url", "origin")
+    m = re.match(r"^(?:https?://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                 r"([^/]+/[^/]+?)(?:\.git)?/?$", remote) if code == 0 else None
+    return f"https://github.com/{m.group(1)}" if m else ""
+
+
+def _pull_requests() -> tuple[dict[str, PullRequest], str, dict[str, int]]:
     """Fetch recent pull requests with their CI state through the GitHub CLI.
 
     Calls `gh pr list` (which contacts GitHub).
 
     Returns:
-        A mapping from head branch name to its newest PR, and a note that is non-empty when
-        `gh` is unavailable or not signed in.
+        A mapping from head branch name to its newest PR, a note that is non-empty when
+        `gh` is unavailable or not signed in, and the number of PRs per state (OPEN, MERGED,
+        CLOSED) across every PR fetched, whatever branch it came from.
     """
-    code, out = _run(["gh", "pr", "list", "--state", "all", "--limit", "50", "--json",
+    code, out = _run(["gh", "pr", "list", "--state", "all", "--limit", "1000", "--json",
                       "number,state,url,title,isDraft,reviewDecision,headRefName,statusCheckRollup"],
                      timeout=30)
     if code != 0:
-        return {}, "GitHub CLI unavailable or not signed in: showing git-only status (no CI data)."
+        return ({}, "GitHub CLI unavailable or not signed in: showing git-only status "
+                    "(no CI data).", {})
     prs: dict[str, PullRequest] = {}
+    counts: dict[str, int] = {}
     for d in json.loads(out or "[]"):
+        counts[d["state"]] = counts.get(d["state"], 0) + 1
         checks = []
         for c in d.get("statusCheckRollup") or []:
             concl = (c.get("conclusion") or c.get("state") or "").upper()
@@ -193,7 +215,7 @@ def _pull_requests() -> tuple[dict[str, PullRequest], str]:
         prs.setdefault(d["headRefName"], PullRequest(
             d["number"], d["state"], d["url"], d["title"], bool(d.get("isDraft")),
             d.get("reviewDecision") or "", checks))
-    return prs, ""
+    return prs, "", counts
 
 
 def _judge(b: Branch) -> None:
@@ -278,7 +300,7 @@ def collect() -> RepoStatus:
         if not remote or "sha" not in entry:
             entry.update(sha=sha, subject=subject, author=author, date=date, ref=ref)
         entry["remote"] = entry["remote"] or remote
-    prs, gh_note = _pull_requests()
+    prs, gh_note, pr_counts = _pull_requests()
     branches = []
     for name, e in refs.items():
         _, counts = _git("rev-list", "--left-right", "--count", f"{base}...{e['ref']}")
@@ -297,7 +319,9 @@ def collect() -> RepoStatus:
                 for p in (ROOT / "tests").rglob("test_*.py"))
     return RepoStatus(base, branches, len(status.splitlines()), gh_note,
                       datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"), tests,
-                      int(n_commits or 0))
+                      int(n_commits or 0), _repo_url(),
+                      pr_counts.get("OPEN", 0) if not gh_note else None,
+                      pr_counts.get("MERGED", 0) if not gh_note else None)
 
 
 # ----------------------------------------------------------------------------- docs
@@ -476,19 +500,23 @@ def _e(x: object) -> str:
     return html.escape(str(x))
 
 
-def _tile(value: object, label: str, cls: str = "") -> str:
+def _tile(value: object, label: str, cls: str = "", href: str = "") -> str:
     """Render one KPI tile.
 
     Args:
         value: The figure to show.
         label: Caption under the figure.
         cls: Colour class suffix.
+        href: Where the tile links to; the tile is not a link when empty.
 
     Returns:
         HTML for the tile.
     """
-    return (f"<div class='kpi k-{cls}'><b>{_e(value)}</b>"
-            f"<span class='muted'>{_e(label)}</span></div>")
+    inner = f"<b>{_e(value)}</b><span class='muted'>{_e(label)}</span>"
+    if href:
+        return (f"<a class='kpi k-{cls}' href='{_e(href)}' target='_blank' rel='noopener' "
+                f"style='text-decoration:none;color:inherit'>{inner}</a>")
+    return f"<div class='kpi k-{cls}'>{inner}</div>"
 
 
 def _status_pill(status: str) -> str:
@@ -549,13 +577,19 @@ def render(status: RepoStatus | None = None) -> str:
     ready = [b for b in s.branches if b.verdict_class == "ready"]
     blocked = [b for b in s.branches if b.verdict_class == "blocked"]
     merged = [b for b in s.branches if b.verdict_class == "merged"]
-    open_prs = sum(1 for b in s.branches if b.pr and b.pr.state == "OPEN")
+    gh = s.repo_url
+    # Counts come from GitHub itself so they match its Pull requests page; the branch-derived
+    # figure is only a fallback when GitHub data is unavailable.
+    open_prs = s.open_prs if s.open_prs is not None else sum(
+        1 for b in s.branches if b.pr and b.pr.state == "OPEN")
+    merged_prs = s.merged_prs if s.merged_prs is not None else len(merged)
     tiles = "".join([
         _tile(len(ready), "ready to merge", "ok"),
         _tile(len(blocked), "blocked", "bad"),
-        _tile(open_prs, "open PRs", "info"),
-        _tile(len(merged), "merged", "merged"),
-        _tile(s.commits, "commits", "info"),
+        _tile(open_prs, "open PRs", "info", f"{gh}/pulls?q=is%3Apr+is%3Aopen" if gh else ""),
+        _tile(merged_prs, "merged PRs", "merged",
+              f"{gh}/pulls?q=is%3Apr+is%3Amerged" if gh else ""),
+        _tile(s.commits, "commits", "info", f"{gh}/commits" if gh else ""),
         _tile(s.tests, "tests", "ok"),
         _tile(len(docs), "documents", "info"),
         _tile(s.dirty_files, "uncommitted files", "wait" if s.dirty_files else "ok"),
