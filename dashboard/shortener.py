@@ -16,6 +16,7 @@ import urllib.request
 from pathlib import Path
 
 from orchestrator.deploy import stop_pid
+from orchestrator.procflags import NO_WINDOW
 from orchestrator.runtime import runs_root
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -75,7 +76,8 @@ def start_if_needed() -> subprocess.Popen[bytes] | None:
         return subprocess.Popen(  # noqa: S603 - fixed argv, the orchestrator's own interpreter
             [sys.executable, "-m", "uvicorn", "shortener.app:app", "--host", "127.0.0.1",
              "--port", str(port())],
-            cwd=REPO_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+            cwd=REPO_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
+            creationflags=NO_WINDOW)
 
 
 def stop(proc: subprocess.Popen[bytes] | None) -> None:

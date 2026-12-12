@@ -13,6 +13,7 @@ import os
 import subprocess
 from pathlib import Path, PurePosixPath
 
+from orchestrator.procflags import NO_WINDOW
 from orchestrator.types import FileChange, PermanentError
 
 GIT_IDENTITY = {
@@ -53,6 +54,7 @@ def _git(cwd: Path, *args: str, check: bool = True) -> str:
     proc = subprocess.run(
         ["git", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", *args],
         cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8",
+        creationflags=NO_WINDOW,
     )
     if check and proc.returncode != 0:
         raise PermanentError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")

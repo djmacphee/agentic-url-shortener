@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from orchestrator.procflags import NO_WINDOW
+
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
 TEST_PLAN = ROOT / "test-plan.md"
@@ -66,7 +68,7 @@ def _run(args: list[str], timeout: int = 20) -> tuple[int, str]:
     try:
         p = subprocess.run(args,  # noqa: S603 - fixed argv, no shell, never user input
                             cwd=ROOT, capture_output=True, text=True, timeout=timeout,
-                           encoding="utf-8", errors="replace")
+                           encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
         return p.returncode, p.stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return 127, ""

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from orchestrator.codebase import build_index
 from orchestrator.deploy import LocalDeployer
 from orchestrator.policy import PolicyEngine
+from orchestrator.procflags import NO_WINDOW
 from orchestrator.project import Project
 from orchestrator.runners import run_pytest
 from orchestrator.types import FileChange, PermanentError, StageResult
@@ -148,6 +149,7 @@ def make_builtin_handlers(policy: PolicyEngine, project: Project,
                  ctx.workspace.branch, "--title", f"[agent] {ctx.scenario}: {ctx.run_id}",
                  "--body", body],
                 cwd=ctx.workspace.root, capture_output=True, text=True, check=False,
+                creationflags=NO_WINDOW,
             )
             if proc.returncode != 0:
                 raise PermanentError(f"gh pr create failed: {proc.stderr.strip()}")

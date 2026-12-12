@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from orchestrator.procflags import NO_WINDOW
 from orchestrator.project import DeployConfig
 from orchestrator.runners import scrubbed_env
 
@@ -181,7 +182,7 @@ def stop_pid(pid: int) -> None:
     """
     if os.name == "nt":
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],  # noqa: S603, S607
-                       capture_output=True, check=False)
+                       capture_output=True, check=False, creationflags=NO_WINDOW)
         return
     with contextlib.suppress(ProcessLookupError):
         os.kill(pid, 15)
@@ -302,7 +303,8 @@ class LocalDeployer:
             shutil.rmtree(release)
         release.mkdir(parents=True)
         archive = subprocess.run(["git", "archive", "--format=tar", sha], cwd=repo,  # noqa: S603, S607
-                                 capture_output=True, check=True).stdout
+                                 capture_output=True, check=True,
+                                 creationflags=NO_WINDOW).stdout
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(release, filter="data")  # noqa: S202 - our own archive, data filter
         port = free_port()

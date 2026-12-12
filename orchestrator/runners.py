@@ -13,6 +13,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from orchestrator.procflags import NO_WINDOW
+
 _SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)", re.IGNORECASE)
 
 
@@ -99,7 +101,7 @@ def run_pytest(workspace: Path, ini_file: Path, timeout_s: float = 240) -> Check
     try:
         proc = subprocess.run(
             cmd, cwd=workspace, env=scrubbed_env(workspace), capture_output=True, text=True,
-            encoding="utf-8", timeout=timeout_s,
+            encoding="utf-8", timeout=timeout_s, creationflags=NO_WINDOW,
         )
     except subprocess.TimeoutExpired:
         return CheckResult(False, f"test run exceeded {timeout_s}s timeout")

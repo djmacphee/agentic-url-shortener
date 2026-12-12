@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestrator.gates import validate_task_plan
+from orchestrator.procflags import NO_WINDOW
 from orchestrator.runners import scrubbed_env
 from orchestrator.state import StageRecord
 
@@ -139,7 +140,7 @@ def service_checks(scenario: str, run_dir: Path) -> tuple[bool, str]:
     try:
         proc = subprocess.run(  # noqa: S603 - fixed Python/pytest command and checked-in test path
             args, cwd=workspace, env=env, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=90,
+            encoding="utf-8", errors="replace", timeout=90, creationflags=NO_WINDOW,
         )
     except subprocess.TimeoutExpired as exc:
         path.write_bytes((exc.stdout or b"") + (exc.stderr or b""))
