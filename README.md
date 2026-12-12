@@ -166,6 +166,7 @@ docs/           ARCHITECTURE · SCENARIOS · ENGINEERING_SUMMARY · RISKS · adr
 - [Architecture](docs/ARCHITECTURE.md): components, orchestration model, control flow, key decisions
 - [Scenarios](docs/SCENARIOS.md): greenfield, brownfield and ambiguous (decomposition, orchestration, validation)
 - [Engineering summary](docs/ENGINEERING_SUMMARY.md): plan, artifacts, traceability, testing, trade-offs, assumptions, limitations
+- [Live model evaluation report](docs/EVALUATION_REPORT.md): Sonnet and Opus results, what they prove and what they do not
 - [Risk register](docs/RISKS.md) · [ADR 0001: why a custom engine](docs/adr/0001-orchestration-engine.md) · [LangGraph comparison](docs/LANGGRAPH_COMPARISON.md)
 - [Brief (paraphrased)](docs/BRIEF.md) · [OpenAPI contract](docs/openapi.json)
 - [Coding standard](docs/CODING_STANDARD.md): documentation, typing, errors, tests; `make lint` enforces the docstring rules and `make docs` builds the API reference
