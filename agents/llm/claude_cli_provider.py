@@ -18,6 +18,7 @@ import tempfile
 from typing import NoReturn
 
 from agents.llm.provider import LLMRequest, T, parse_json_output
+from orchestrator.procflags import NO_WINDOW
 from orchestrator.types import GateFailure, PermanentError, TransientError
 
 DEFAULT_MODEL = "sonnet"
@@ -81,7 +82,7 @@ class ClaudeCliProvider:
             try:
                 done = subprocess.run(  # noqa: S603 - fixed argument list, no shell
                     cmd, input=request.prompt, capture_output=True, text=True, encoding="utf-8",
-                    timeout=self.timeout, cwd=scratch, check=False,
+                    timeout=self.timeout, cwd=scratch, check=False, creationflags=NO_WINDOW,
                 )
             except subprocess.TimeoutExpired as exc:
                 raise TransientError(f"claude-cli: timed out after {self.timeout:.0f}s") from exc

@@ -22,6 +22,83 @@
     "GET /healthz",
     "GET /readyz"
   ],
+  "api_contracts": [
+    {
+      "method": "POST",
+      "path": "/links",
+      "status_codes": [
+        200,
+        201,
+        400,
+        409,
+        422,
+        429
+      ],
+      "request_fields": [
+        "url",
+        "custom_alias",
+        "expires_at",
+        "Idempotency-Key"
+      ],
+      "response_fields": [
+        "code",
+        "short_url",
+        "target_url",
+        "created_at",
+        "expires_at"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/{code}",
+      "status_codes": [
+        302,
+        404,
+        410
+      ],
+      "request_fields": [],
+      "response_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/links/{code}/stats",
+      "status_codes": [
+        200,
+        404
+      ],
+      "request_fields": [],
+      "response_fields": [
+        "code",
+        "target_url",
+        "total_clicks",
+        "clicks_by_day",
+        "top_referrers"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/healthz",
+      "status_codes": [
+        200
+      ],
+      "request_fields": [],
+      "response_fields": [
+        "status"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/readyz",
+      "status_codes": [
+        200,
+        503
+      ],
+      "request_fields": [],
+      "response_fields": [
+        "status"
+      ]
+    }
+  ],
   "schema_changes": [
     "CREATE TABLE links (code unique, target_url, created_at, expires_at, click_count)",
     "CREATE TABLE clicks (link_id FK, ts, referrer, user_agent) + index (link_id, ts)",

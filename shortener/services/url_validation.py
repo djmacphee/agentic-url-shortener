@@ -58,6 +58,6 @@ def validate_target_url(
         ip = ipaddress.ip_address(host)
     except ValueError:
         return url  # a hostname, not an IP literal
-    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+    if not ip.is_global or ip.is_multicast:
         raise UnsafeURLError("target address is not publicly routable")
     return url

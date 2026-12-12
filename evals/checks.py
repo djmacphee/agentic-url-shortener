@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from orchestrator.graph import Graph, GraphError, Stage
+from orchestrator.gates import validate_task_plan
+from orchestrator.procflags import NO_WINDOW
 from orchestrator.runners import scrubbed_env
 from orchestrator.state import StageRecord
 
@@ -25,15 +26,7 @@ def _valid_task_plan(tasks: list[dict[str, Any]]) -> bool:
         True when the owners are exactly implement, tests and docs, every task has an ID and
         a title, and the dependencies form a valid graph.
     """
-    if {task["owner_stage"] for task in tasks} != {"implement", "tests", "docs"}:
-        return False
-    if not all(task["id"].strip() and task["title"].strip() for task in tasks):
-        return False
-    try:
-        Graph(Stage(task["id"], task["owner_stage"], tuple(task["depends_on"])) for task in tasks)
-    except GraphError:
-        return False
-    return True
+    return validate_task_plan(tasks)[0]
 
 
 def orchestration_checks(
@@ -147,7 +140,7 @@ def service_checks(scenario: str, run_dir: Path) -> tuple[bool, str]:
     try:
         proc = subprocess.run(  # noqa: S603 - fixed Python/pytest command and checked-in test path
             args, cwd=workspace, env=env, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=90,
+            encoding="utf-8", errors="replace", timeout=90, creationflags=NO_WINDOW,
         )
     except subprocess.TimeoutExpired as exc:
         path.write_bytes((exc.stdout or b"") + (exc.stderr or b""))

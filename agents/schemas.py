@@ -100,6 +100,23 @@ class Risk(BaseModel):
     mitigation: str
 
 
+class ApiEndpoint(BaseModel):
+    """Structured HTTP endpoint contract shared by parallel implementation and test stages.
+
+    Attributes:
+        method: HTTP verb, such as GET, POST or DELETE.
+        path: Route template, such as ``/links/{code}``.
+        status_codes: Expected HTTP status codes, such as ``[201, 400, 409]``.
+        request_fields: Notable request body or header fields, if any.
+        response_fields: Notable response JSON fields, if any.
+    """
+    method: str
+    path: str
+    status_codes: list[int] = []
+    request_fields: list[str] = []
+    response_fields: list[str] = []
+
+
 class DesignDoc(BaseModel):
     """Output of the design stage.
 
@@ -108,6 +125,7 @@ class DesignDoc(BaseModel):
         approach: The chosen approach.
         components: Components involved.
         api_changes: Explicit API changes.
+        api_contracts: Structured endpoint contracts shared by implement and tests.
         schema_changes: Explicit schema changes.
         migration_notes: Notes on migrating existing data or callers.
         impacted_modules: Dotted names of existing modules affected; used to compute blast radius.
@@ -121,6 +139,7 @@ class DesignDoc(BaseModel):
     approach: str
     components: list[str]
     api_changes: list[str] = []
+    api_contracts: list[ApiEndpoint] = []
     schema_changes: list[str] = []
     migration_notes: str = ""
     impacted_modules: list[str] = Field(default=[], description="Dotted module names")

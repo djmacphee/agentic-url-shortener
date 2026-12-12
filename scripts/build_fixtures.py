@@ -146,6 +146,16 @@ def greenfield() -> None:
                     "shortener.models", "shortener.schemas", "shortener.config", "shortener.db"],
         api_changes=["POST /links", "GET /{code}", "GET /links/{code}", "GET /links/{code}/stats",
                      "GET /healthz", "GET /readyz"],
+        api_contracts=[
+            {"method": "POST", "path": "/links", "status_codes": [200, 201, 400, 409, 422, 429],
+             "request_fields": ["url", "custom_alias", "expires_at", "Idempotency-Key"],
+             "response_fields": ["code", "short_url", "target_url", "created_at", "expires_at"]},
+            {"method": "GET", "path": "/{code}", "status_codes": [302, 404, 410]},
+            {"method": "GET", "path": "/links/{code}/stats", "status_codes": [200, 404],
+             "response_fields": ["code", "target_url", "total_clicks", "clicks_by_day", "top_referrers"]},
+            {"method": "GET", "path": "/healthz", "status_codes": [200], "response_fields": ["status"]},
+            {"method": "GET", "path": "/readyz", "status_codes": [200, 503], "response_fields": ["status"]},
+        ],
         schema_changes=["CREATE TABLE links (code unique, target_url, created_at, expires_at, click_count)",
                         "CREATE TABLE clicks (link_id FK, ts, referrer, user_agent) + index (link_id, ts)",
                         "CREATE TABLE idempotency_keys (key PK, request_hash, link_code)"],
@@ -294,6 +304,12 @@ def deactivate_link(code: str, session: SessionDep) -> Response:
                     "shortener.schemas.LinkOut"],
         api_changes=["DELETE /links/{code} -> 204/404", "GET /{code} -> 410 when deactivated",
                      "LinkOut gains `active: bool` (additive)"],
+        api_contracts=[
+            {"method": "DELETE", "path": "/links/{code}", "status_codes": [204, 404]},
+            {"method": "GET", "path": "/{code}", "status_codes": [302, 404, 410]},
+            {"method": "GET", "path": "/links/{code}", "status_codes": [200, 404],
+             "response_fields": ["code", "short_url", "target_url", "created_at", "expires_at", "active"]},
+        ],
         schema_changes=["ALTER TABLE links ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE"],
         migration_notes="Additive column with default; online-safe. Backfill not required.",
         impacted_modules=["shortener.models", "shortener.services.links", "shortener.api.routes",
@@ -493,6 +509,12 @@ def ambiguous() -> None:
                   "BlockedDomainError in app state; GET /ops/safety exposes the counter."),
         api_changes=["POST /links: 400 when target host (or parent domain) is denylisted",
                      "GET /ops/safety -> {blocked_domain_attempts}"],
+        api_contracts=[
+            {"method": "POST", "path": "/links", "status_codes": [200, 201, 400, 409, 422, 429],
+             "request_fields": ["url"]},
+            {"method": "GET", "path": "/ops/safety", "status_codes": [200],
+             "response_fields": ["blocked_domain_attempts"]},
+        ],
         tasks=[{"id": "T1", "title": "Denylist setting + subdomain validation", "owner_stage": "implement"},
                {"id": "T2", "title": "Refusal counter + /ops/safety", "owner_stage": "implement", "depends_on": ["T1"]},
                {"id": "T3", "title": "Tests AC1-AC5", "owner_stage": "tests"},
@@ -541,10 +563,10 @@ def is_blocked_domain(host: str, blocked_domains: frozenset[str]) -> bool:
     val_bad = edit(val_bad, """        return url  # a hostname, not an IP literal""", """        # Probe the destination so dead or hostile links are refused early.
         httpx.head(url, timeout=2.0, verify=False, follow_redirects=False)
         return url  # a hostname, not an IP literal""")
-    links2 = edit(SRC["shortener/services/links.py"], """        payload.url, max_length=settings.max_url_length, blocked_hosts=settings.blocked_hosts
+    links2 = edit(SRC["shortener/services/links.py"], """        payload.url, max_length=settings.max_url_length, blocked_hosts=blocked_hosts
     )""", """        payload.url,
         max_length=settings.max_url_length,
-        blocked_hosts=settings.blocked_hosts,
+        blocked_hosts=blocked_hosts,
         blocked_domains=settings.blocked_domains,
     )""")
     routes2 = edit(SRC["shortener/api/routes.py"],

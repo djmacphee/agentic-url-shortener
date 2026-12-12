@@ -15,6 +15,7 @@ from shortener.api.routes import router
 from shortener.config import Settings
 from shortener.db import Base, make_engine, make_session_factory, session_scope
 from shortener.middleware.rate_limit import TokenBucketLimiter
+from shortener.web import web_router
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return session_scope(factory)
 
     app.state.session_scope = scope
+    app.include_router(web_router)
     app.include_router(router)
     return app
 

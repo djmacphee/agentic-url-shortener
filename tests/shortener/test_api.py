@@ -130,3 +130,78 @@ def test_openapi_contract_lists_core_paths(client: TestClient) -> None:
     paths = client.get("/openapi.json").json()["paths"]
     for p in ["/links", "/links/{code}", "/links/{code}/stats", "/{code}", "/healthz", "/readyz"]:
         assert p in paths
+
+
+def test_home_page_is_served_and_calls_the_links_api(client) -> None:
+    """The home page is HTML with a URL box and a menu, and it is not part of the API schema."""
+    resp = client.get("/")
+    assert resp.status_code == 200 and resp.headers["content-type"].startswith("text/html")
+    assert 'id="url"' in resp.text and 'href="/docs"' in resp.text and "/links" in resp.text
+    assert "/" not in client.get("/openapi.json").json()["paths"]
+
+
+def test_self_redirect_to_service_base_host_rejected(client: TestClient) -> None:
+    """Shortening a URL pointing back at the service's own base_url host answers 400."""
+    r = client.post("/links", json={"url": "http://sho.rt/loop"})
+    assert r.status_code == 400
+
+
+def test_long_referer_and_user_agent_are_truncated(client: TestClient) -> None:
+    """Overlong Referer and User-Agent headers are truncated to 512 chars on click recording."""
+    code = _create(client).json()["code"]
+    long_ref = "https://example.com/" + "r" * 800
+    long_ua = "Agent/" + "u" * 800
+    r = client.get(f"/{code}", headers={"Referer": long_ref, "User-Agent": long_ua})
+    assert r.status_code == 302
+    stats = client.get(f"/links/{code}/stats").json()
+    assert stats["total_clicks"] == 1
+    assert len(stats["top_referrers"][0]["referrer"]) == 512
+
+
+def test_idempotency_race_replays_winning_link() -> None:
+    """A concurrent duplicate Idempotency-Key IntegrityError replays the winning link safely."""
+    from shortener.db import Base, make_engine, make_session_factory
+    from shortener.models import IdempotencyRecord, Link
+    from shortener.schemas import LinkCreate
+    from shortener.services import links as link_svc
+
+    settings = Settings(database_url="sqlite://", base_url="http://sho.rt")
+    engine = make_engine(settings.database_url)
+    Base.metadata.create_all(engine)
+    factory = make_session_factory(engine)
+
+    with factory() as setup_sess:
+        winner, created = link_svc.create_link(
+            setup_sess, LinkCreate(url="https://example.com/race"), settings, "race-key"
+        )
+        assert created
+
+    with factory() as race_sess:
+        orig_get = race_sess.get
+        skipped_once = False
+
+        def stale_get(entity, ident, *args, **kwargs):
+            """Simulate a concurrent read that missed the just-committed IdempotencyRecord."""
+            nonlocal skipped_once
+            if entity is IdempotencyRecord and not skipped_once:
+                skipped_once = True
+                return None
+            return orig_get(entity, ident, *args, **kwargs)
+
+        race_sess.get = stale_get  # type: ignore[method-assign]
+        replayed, created2 = link_svc.create_link(
+            race_sess, LinkCreate(url="https://example.com/race"), settings, "race-key"
+        )
+        assert not created2 and replayed.code == winner.code
+
+        # Conflict on race with a different body must raise IdempotencyConflictError, not 500.
+        skipped_once = False
+        try:
+            link_svc.create_link(
+                race_sess, LinkCreate(url="https://example.com/other"), settings, "race-key"
+            )
+            raise AssertionError("expected IdempotencyConflictError")
+        except link_svc.IdempotencyConflictError:
+            pass
+        assert race_sess.query(Link).count() == 1
+    engine.dispose()

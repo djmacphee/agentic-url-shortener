@@ -43,15 +43,24 @@ def test_ready_set_respects_dependencies_and_skips() -> None:
     assert g.ready({"a": StageStatus.SUCCEEDED, "b": StageStatus.SKIPPED}) == ["c"]
 
 
+def test_ready_set_blocks_downstream_of_invalidated_ancestor() -> None:
+    """A stage is not ready while any transitive ancestor is pending during a lazy replan."""
+    g = Graph([Stage("a", "h"), Stage("b", "h", deps=("a",)), Stage("c", "h", deps=("b",))])
+    statuses = {"a": StageStatus.PENDING, "b": StageStatus.SUCCEEDED, "c": StageStatus.PENDING}
+    assert g.ready(statuses) == ["a"]
+
+
 def test_sdlc_graph_shape() -> None:
-    """The SDLC graph fans out from its roots, loops verify back to implement and ends at merge."""
+    """The SDLC graph fans out, loops verify back to implement and ends at the deploy stages."""
     g = build_sdlc_graph()
     groups = g.parallel_groups()
     assert set(groups[0]) == {"requirements", "codebase_index"}
     assert {"implement", "tests"} <= set(next(gr for gr in groups if "implement" in gr))
     assert g.stages["verify"].rework_target == "implement"
     assert "verify -. rework .-> implement" in g.to_mermaid()
-    assert g.order[-1] == "merge"
+    assert g.order[-1] == "deploy_production"
+    assert g.stages["deploy_staging"].deps == ("merge",)
+    assert g.stages["deploy_production"].deps == ("deploy_approval",)
 
 
 # --- audit ------------------------------------------------------------------------------------
@@ -132,6 +141,73 @@ def test_policy_allows_reference_code() -> None:
     files = [FileChange(path=p, content=c) for p, c in reference_files().items()]
     p = PolicyEngine(load_project("shortener").policy_config())
     assert not _rules(p.check_changes(files), Severity.BLOCK)
+
+
+def test_policy_blocks_dangerous_code_and_risky_stdlib_in_tests() -> None:
+    """Dangerous constructs and process/socket stdlib imports are blocked in tests too."""
+    p = PolicyEngine()
+    code = "import subprocess\nimport socket\nos.system('id')\neval('1')\n"
+    rules = _rules(p.check_changes([FileChange(path="tests/test_evil.py", content=code)]),
+                   Severity.BLOCK)
+    assert {"code:os-system", "code:eval", "blocked-stdlib"} <= rules
+
+
+def test_policy_scope_exact_file_and_nested_protected_paths() -> None:
+    """Exact allowed file paths reject sibling prefixes and nested secret files are protected."""
+    p = PolicyEngine()
+    f = p.check_changes(
+        [FileChange(path="requirements.txt.py", content="x = 1\n"),
+         FileChange(path="shortener/.env", content="A=1\n"),
+         FileChange(path="shortener/certs/dev.pem", content="x\n")],
+        allowed_paths=("shortener/", "requirements.txt"),
+    )
+    by_path = {(x.path, x.rule, x.severity) for x in f}
+    assert ("requirements.txt.py", "out-of-scope", Severity.BLOCK) in by_path
+    assert ("shortener/.env", "protected-path", Severity.BLOCK) in by_path
+    assert ("shortener/certs/dev.pem", "protected-path", Severity.BLOCK) in by_path
+    ok = p.check_changes(
+        [FileChange(path="requirements.txt", content="fastapi>=0.110\n")],
+        allowed_paths=("shortener/", "requirements.txt"),
+    )
+    assert not _rules(ok, Severity.BLOCK)
+
+
+def test_valid_task_plan_gate() -> None:
+    """Task-plan validation accepts an acyclic 3-owner plan and rejects cycles or missing owners."""
+    from orchestrator.gates import validate_task_plan
+
+    good = [
+        {"id": "T1", "title": "impl", "owner_stage": "implement", "depends_on": []},
+        {"id": "T2", "title": "tests", "owner_stage": "tests", "depends_on": ["T1"]},
+        {"id": "T3", "title": "docs", "owner_stage": "docs", "depends_on": []},
+    ]
+    assert validate_task_plan(good)[0]
+    assert not validate_task_plan([])[0]
+    assert not validate_task_plan(good[:2])[0]  # missing docs owner
+    cyclic = [
+        {"id": "T1", "title": "a", "owner_stage": "implement", "depends_on": ["T2"]},
+        {"id": "T2", "title": "b", "owner_stage": "tests", "depends_on": ["T1"]},
+        {"id": "T3", "title": "c", "owner_stage": "docs", "depends_on": []},
+    ]
+    assert not validate_task_plan(cyclic)[0]
+
+
+def test_test_and_docs_agents_receive_decision_lineage(tmp_path: Path) -> None:
+    """TestAgent and DocsAgent prompts include prior decisions from stage lineage."""
+    from agents.llm.replay import ReplayProvider
+    from agents.roles import DocsAgent, TestAgent
+    from orchestrator.engine import StageContext
+
+    ws = Workspace.create_fresh(tmp_path / "ws", "agent/t", {"README.md": "hi\n"})
+    ctx = StageContext(
+        run_id="r1", scenario="greenfield", stage=Stage("tests", "test_agent"),
+        requirement="req", upstream={"requirements": {"summary": "s"}, "design": {"summary": "d"}},
+        workspace=ws, run_dir=tmp_path,
+        lineage=[{"stage": "design", "data": {"decision": "Use 302 not 301"}}],
+    )
+    provider, project = ReplayProvider(tmp_path), load_project()
+    assert "Use 302 not 301" in TestAgent(provider, project).prompt(ctx)
+    assert "Use 302 not 301" in DocsAgent(provider, project).prompt(ctx)
 
 
 # --- codebase reasoning ----------------------------------------------------------------------
@@ -215,3 +291,84 @@ def test_metrics_mttr_retries_and_human_wait() -> None:
     assert m["e2e_latency_seconds"] == 20.0
     assert m["human_wait_seconds"] == 10.0
     assert m["active_latency_seconds"] == 10.0
+
+
+def test_metrics_does_not_double_count_policy_block_or_replan_as_retry() -> None:
+    """Policy blocks count once and fresh attempts after replan or rework are not retries."""
+    def e(ts: int, event: str, stage: str | None = None, **data):
+        """Build one audit entry dict with a timestamp, event, stage and extra data."""
+        return {"ts": f"2026-01-01T00:00:{ts:02d}+00:00", "event": event, "stage": stage,
+                "data": data}
+
+    entries = [
+        e(0, "run_started"),
+        e(1, "attempt_started", "req", attempt=1),
+        e(2, "stage_succeeded", "req"),
+        e(3, "replan_invalidated", "req"),
+        e(4, "attempt_started", "req", attempt=1),
+        e(5, "stage_succeeded", "req"),
+        e(6, "attempt_started", "impl", attempt=1),
+        e(7, "policy_blocked", "impl"),
+        e(7, "gate_failed", "impl", gate="policy"),
+        e(8, "attempt_started", "impl", attempt=2),
+        e(9, "stage_succeeded", "impl"),
+        e(10, "run_finished", status="succeeded"),
+    ]
+    m = run_metrics(entries)
+    assert m["failed_attempts"] == 1
+    assert m["retries"] == 1
+    assert m["replanned_stages"] == 1
+
+
+def test_metrics_merges_overlapping_human_waits() -> None:
+    """Overlapping human wait windows are merged so active latency never double-subtracts."""
+    def e(ts: int, event: str, stage: str | None = None, **data):
+        """Build one audit entry dict with a timestamp, event, stage and extra data."""
+        return {"ts": f"2026-01-01T00:00:{ts:02d}+00:00", "event": event, "stage": stage,
+                "data": data}
+
+    entries = [
+        e(0, "run_started"),
+        e(2, "awaiting_human", "g1"),
+        e(6, "awaiting_human", "g2"),
+        e(12, "approval_granted", "g1"),
+        e(16, "approval_granted", "g2"),
+        e(20, "run_finished", status="succeeded"),
+    ]
+    m = run_metrics(entries)
+    assert m["human_wait_seconds"] == 14.0
+    assert m["active_latency_seconds"] == 6.0
+
+
+def test_cli_status_and_approve_use_persisted_graph(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """CLI status and approve read the persisted graph and tag non-human escalations properly."""
+    import asyncio
+
+    from orchestrator import cli
+    from orchestrator.approvals import DeferredGateway
+    from orchestrator.engine import Engine, EngineConfig
+    from orchestrator.state import StateStore
+    from orchestrator.types import StageResult
+
+    monkeypatch.setenv("ORCH_RUNS_DIR", str(tmp_path))
+    stages = [Stage("custom_impl", "impl", mutates_workspace=True, allowed_paths=("shortener/",))]
+    handler = lambda ctx: StageResult(  # noqa: E731
+        output={"summary": "cfg"},
+        changes=[FileChange(path="shortener/config.py", content="X = 1\n")],
+    )
+    with StateStore(tmp_path / "orchestrator.db") as state:
+        eng = Engine(Graph(stages), {"impl": handler}, {}, state, DeferredGateway(),
+                     PolicyEngine(load_project().policy_config()),
+                     EngineConfig(runs_root=tmp_path, backoff_scale=0))
+        eng.create_run("r-cli", "greenfield", "req", baseline={"README.md": "hi\n"})
+        asyncio.run(eng.run("r-cli"))
+
+    assert cli.main(["status", "r-cli"]) == 0
+    assert "custom_impl" in capsys.readouterr().out
+    assert cli.main(["approve", "r-cli", "custom_impl", "--by", "alice", "--reason", "ok"]) == 0
+    with StateStore(tmp_path / "orchestrator.db") as state:
+        rec = state.stage("r-cli", "custom_impl")
+        dec = state.latest_decision("r-cli", "custom_impl", rec.input_hash or "", "policy_approval")
+    assert dec is not None and dec["payload"]["approved"] is True and dec["actor"] == "human:alice"

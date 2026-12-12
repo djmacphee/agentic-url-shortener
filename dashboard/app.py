@@ -5,24 +5,44 @@
 There is deliberately no write path (no approve or run buttons). Approvals stay in the CLI, where
 the approver's identity is explicit. That makes the dashboard safe to host publicly with data from
 finished runs.
+
+One exception to "read-only": on start-up the dashboard also starts the URL shortener (unless one
+is already running) so the Shortener page can embed it. That makes the shortener's create-link
+form reachable wherever the dashboard is. For a public deployment set
+`DASHBOARD_START_SHORTENER=0`. See `dashboard/shortener.py`.
 """
 
 from __future__ import annotations
 
 import html
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from dashboard import repo
+from dashboard import repo, shortener
 from orchestrator.audit import read_entries, verify
 from orchestrator.graph import Graph, Stage
 from orchestrator.metrics import aggregate, run_metrics
 from orchestrator.runtime import runs_root
 from orchestrator.state import StateStore
 
-app = FastAPI(title="Orchestrator dashboard", docs_url=None, redoc_url=None)
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Start the URL shortener with the dashboard and stop it again if the dashboard started it.
+
+    Yields:
+        Nothing; control returns to FastAPI while the dashboard serves requests.
+    """
+    proc = shortener.start_if_needed()
+    yield
+    shortener.stop(proc)
+
+
+app = FastAPI(title="Orchestrator dashboard", docs_url=None, redoc_url=None, lifespan=lifespan)
 
 STYLE = """
 :root{--ink:#1e2433;--muted:#6b7385;--line:#e3e7f0;--bg:#f4f6fb;--card:#fff;
@@ -89,7 +109,8 @@ def _menu() -> list[tuple[str, str, str, list[tuple[str, str, str]]]]:
     arch = [(f"arch/{sl}", label, f"/architecture/{sl}") for sl, label, _ in repo.ARCH_PAGES]
     docs = [("docs/", "All documents", "/docs")] + [
         (f"docs/{d.slug}", d.title, f"/docs/{d.slug}") for d in repo.collect_docs()]
-    return [("runs", "Runs", "/", []),
+    return [("shortener", "Shortener", "/", []),
+            ("runs", "Runs", "/runs", []),
             ("repo", "Repository status", "/repo", []),
             ("test-plan", "Test plan", "/test-plan", []),
             ("arch", "Architecture", arch[0][2], arch),
@@ -137,9 +158,11 @@ def _page(title: str, body: str, active: str = "runs") -> HTMLResponse:
         "mermaid.initialize({startOnLoad:false,theme:'base',themeVariables:{primaryColor:"
         "'#e0e7ff',primaryBorderColor:'#4f46e5',lineColor:'#6366f1'}});"
         "const md=document.querySelectorAll('script[type=\"text/markdown\"]');"
-        "if(md.length){const {marked}=await import("
-        "'https://cdn.jsdelivr.net/npm/marked@12/lib/marked.esm.js');"
-        "md.forEach(s=>{const a=s.parentElement;a.innerHTML=marked.parse(s.textContent);"
+        "if(md.length){const [{marked},{default:DOMPurify}]=await Promise.all(["
+        "import('https://cdn.jsdelivr.net/npm/marked@12/lib/marked.esm.js'),"
+        "import('https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.es.mjs')]);"
+        "md.forEach(s=>{const a=s.parentElement;"
+        "a.innerHTML=DOMPurify.sanitize(marked.parse(s.textContent));"
         "a.querySelectorAll('pre>code.language-mermaid').forEach(c=>{"
         "const p=c.parentElement;p.className='mermaid';p.textContent=c.textContent;});});}"
         "await mermaid.run({querySelector:'.mermaid'});")
@@ -148,7 +171,8 @@ def _page(title: str, body: str, active: str = "runs") -> HTMLResponse:
         f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
         f"<style>{STYLE}</style><script type='module'>{script}</script></head><body>"
         "<header class='banner'><div class='in'><h1>Agentic SDLC Orchestrator</h1>"
-        f"<p>Runs, reliability, merge readiness and architecture</p><nav class='nav'>{items}</nav>"
+        f"<p>Shortener, runs, reliability, merge readiness and architecture</p>"
+        f"<nav class='nav'>{items}</nav>"
         f"</div></header><main>{body}</main></body></html>"
     )
 
@@ -168,7 +192,7 @@ def _kpis(metrics: dict, keys: list[str]) -> str:
         f"<span class='muted'>{k}</span></div>" for k in keys) + "</div>"
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/runs", response_class=HTMLResponse)
 def index() -> HTMLResponse:
     """Show the run list with aggregate reliability metrics.
 
@@ -177,13 +201,14 @@ def index() -> HTMLResponse:
     Returns:
         The runs page.
     """
-    state = StateStore(runs_root() / "orchestrator.db")
+    with StateStore(runs_root() / "orchestrator.db") as state:
+        runs = state.list_runs()
     agg = aggregate(runs_root())
     rows = "".join(
         f"<tr><td><a href='/runs/{html.escape(r.run_id)}'>{html.escape(r.run_id)}</a></td>"
         f"<td>{html.escape(r.scenario)}</td><td>{r.status}</td>"
         f"<td>{html.escape(r.created_at[:19])}</td></tr>"
-        for r in state.list_runs())
+        for r in runs)
     body = ("<h1>Orchestrator runs</h1>"
             + _kpis(agg, ["runs", "run_success_rate", "total_retries", "total_rollbacks",
                           "total_fallbacks", "mean_mttr_seconds", "mean_active_latency_seconds"])
@@ -200,6 +225,39 @@ def repo_status() -> HTMLResponse:
         The repository status page.
     """
     return _page("Repository status", repo.render(), active="repo")
+
+
+@app.get("/", response_class=HTMLResponse)
+@app.get("/shortener", response_class=HTMLResponse)
+def shortener_page(request: Request) -> HTMLResponse:
+    """Embed the URL shortener's own page, or explain why it is not available.
+
+    This is the dashboard's home page, so it is the first thing that opens. `/shortener` shows
+    the same page.
+
+    The frame points at the shortener's port on the host name the browser used to reach the
+    dashboard, so it also works when the dashboard is opened by another name than `localhost`.
+
+    Args:
+        request: The incoming request, read for the host name.
+
+    Returns:
+        The page with the embedded shortener, or a notice when it does not answer.
+    """
+    url = f"{request.url.scheme}://{request.url.hostname}:{shortener.port()}/"
+    if shortener.is_up():
+        body = (f"<p class='muted'>The URL shortener, running on port {shortener.port()}. "
+                f"<a href='{html.escape(url)}' target='_blank' rel='noopener'>Open in its own "
+                "tab</a>.</p>"
+                f"<iframe src='{html.escape(url)}' title='URL shortener' style='width:100%;"
+                "height:70vh;border:1px solid var(--line);border-radius:10px;background:#fff'>"
+                "</iframe>")
+    else:
+        body = (f"<div class='md'><p class='bad'>The URL shortener is not answering on port "
+                f"{shortener.port()}.</p><p>Reload in a few seconds if the dashboard has just "
+                "started. Otherwise start it with <code>scripts/run_shortener.sh</code>, or "
+                "check <code>.runs/shortener.log</code>.</p></div>")
+    return _page("Shortener", body, active="shortener")
 
 
 @app.get("/test-plan", response_class=HTMLResponse)
@@ -308,16 +366,17 @@ def run_detail(run_id: str) -> HTMLResponse:
     Raises:
         HTTPException: 404 when the run is unknown.
     """
-    state = StateStore(runs_root() / "orchestrator.db")
-    try:
-        run = state.get_run(run_id)
-    except KeyError as exc:
-        raise HTTPException(404, "unknown run") from exc
+    with StateStore(runs_root() / "orchestrator.db") as state:
+        try:
+            run = state.get_run(run_id)
+        except KeyError as exc:
+            raise HTTPException(404, "unknown run") from exc
+        stages = state.stages(run_id)
+        statuses = state.statuses(run_id)
     audit_path = runs_root() / run_id / "audit.jsonl"
     entries = read_entries(audit_path)
     chain = verify(audit_path)
     metrics = run_metrics(entries)
-    stages = state.stages(run_id)
     # The graph persisted with the run: it shows exactly the workflow that executed.
     graph = Graph(Stage.from_dict(d) for d in run.config["graph"].values())
 
@@ -342,7 +401,7 @@ def run_detail(run_id: str) -> HTMLResponse:
         f"<p>{html.escape(run.requirement)}</p>"
         + _kpis(metrics, ["first_pass_success_rate", "retries", "rollbacks", "fallbacks",
                           "reworks", "replanned_stages", "mttr_seconds", "active_latency_seconds"])
-        + f"<h2>Workflow</h2><pre class='mermaid'>{graph.to_mermaid(state.statuses(run_id))}</pre>"
+        + f"<h2>Workflow</h2><pre class='mermaid'>{graph.to_mermaid(statuses)}</pre>"
         + "<h2>Stages</h2><table><tr><th>Stage</th><th>Status</th><th>Attempts</th>"
           f"<th>Reworks</th><th>Commit</th><th>Error</th></tr>{stage_rows}</table>"
         + (f"<h2>Release report</h2><pre>{html.escape(report)}</pre>" if report else "")

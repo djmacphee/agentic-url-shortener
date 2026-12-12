@@ -8,6 +8,7 @@ bug-fixed (brownfield), and hardened from a one-line vague request (ambiguous).
 ```
 requirements ∥ codebase_index → clarify? → design → schema_approval? → implement ∥ tests ∥ docs
 → verify (↺ rework) → security_scan → release_report → release_approval → merge
+→ deploy_staging? → deploy_approval? → deploy_production?   (opt-in: --deploy)
 ```
 
 **Highlights**
@@ -51,6 +52,13 @@ log):
 python -m orchestrator run greenfield
 ```
 
+Deploy what was merged (staging, then a human approval, then a production canary with automatic
+rollback). The services run as local processes under the runs folder:
+
+```bash
+python -m orchestrator run greenfield --deploy
+```
+
 Run with **real human checkpoints** (the run pauses at each gate; approve, then resume):
 
 ```bash
@@ -67,7 +75,7 @@ run_id=YOUR_RUN_ID
 python -m orchestrator status "$run_id"
 python -m orchestrator audit "$run_id" --verify
 python -m orchestrator report
-python -m uvicorn dashboard.app:app --port 8011     # http://localhost:8011
+python -m uvicorn dashboard.app:app --port 8011     # http://localhost:8011 (opens on the Shortener; runs are at /runs)
 ```
 
 Run the URL shortener itself:
@@ -170,6 +178,8 @@ when idle, so the first request after a pause is slow.
 
 ## Testing approach
 
-105 tests, 89% line coverage, run in CI on Python 3.11–3.13 together with ruff, mypy and a check
-that fixtures have not drifted from the reference code. Details, limitations and trade-offs are
-in the [engineering summary](docs/ENGINEERING_SUMMARY.md#validation-approach).
+128 tests, 90% line coverage, run in CI on Python 3.11–3.13 together with ruff, docstring checks,
+mypy and a check that fixtures have not drifted from the reference code. An independent multi-model
+evaluation harness (`python -m evals`) also runs all three scenarios against live models and
+verifies generated services with an external HTTP contract suite. Details, limitations and
+trade-offs are in the [engineering summary](docs/ENGINEERING_SUMMARY.md#validation-approach).

@@ -31,7 +31,8 @@ and docs.
 | API contract (OpenAPI 3) | `docs/openapi.json` (`make openapi`) |
 | Agent I/O contracts (Pydantic schemas) | `agents/schemas.py` |
 | DB schema | `shortener/models.py` |
-| Tests: shortener unit + integration, orchestrator unit, engine behaviour, e2e scenarios, dashboard | `tests/` (105 tests) |
+| Tests: shortener unit + integration, orchestrator unit, engine behaviour, e2e scenarios, dashboard, eval launcher | `tests/` (128 tests) |
+| Multi-model evaluation harness + independent API contract suite | `evals/` (`python -m evals`) |
 | Scenarios + replay fixtures (+ generator) | `scenarios/`, `scripts/build_fixtures.py` |
 | Read-only dashboard | `dashboard/app.py` |
 | CI (lint, types, tests on 3.11–3.13, fixture drift check) | `.github/workflows/ci.yml` |
@@ -43,7 +44,7 @@ and docs.
 | Brief requirement | How it is met | Evidence |
 |---|---|---|
 | 1. Requirement understanding | Requirements agent → `RequirementSpec` (acceptance criteria, ambiguities with blocking flag and default, assumptions, out of scope) | ambiguous scenario |
-| 2. Task decomposition | Design agent → tasks with owners and dependencies; the graph itself sequences SDLC stages | `DesignDoc.tasks`, `pipeline.py` |
+| 2. Task decomposition | Design agent → tasks with owners and dependencies, validated at runtime by `valid_task_plan`; the graph itself sequences SDLC stages | `DesignDoc.tasks`, `gates.py`, `pipeline.py` |
 | 3. Codebase reasoning | Static index (modules, routes, ORM models, imports) + blast radius computed from the import graph | brownfield scenario, `codebase.py` |
 | 4. Dependency graph, entry/exit gates | `Graph`/`Stage`; `gates.py` | `test_sdlc_graph_shape` |
 | 4. Sequential + parallel with synchronisation | ready-set scheduling with `asyncio.gather`; joins via dependencies | `parallel_fanout/join` events |
@@ -54,7 +55,7 @@ and docs.
 | 4. Audit-grade observability | hash-chained JSONL, actor on every entry, `--verify` | `test_audit_*` |
 | 4. Reliability metrics | success rate, retries, rollbacks, fallbacks, MTTR, e2e and active latency | `orch report` |
 | 4. Dynamic re-planning | input-hash invalidation, lazy downstream re-check, reuse | `test_amendment_*`, ambiguous scenario |
-| 5. Production-quality outputs | layered service, typed, linted, 89% coverage, OpenAPI | CI |
+| 5. Production-quality outputs | layered service, typed, linted, 90% coverage, OpenAPI | CI |
 | 6. Validation and risk control | gates, policy, criteria coverage, test runs, security scan, [risk register](RISKS.md) | |
 | 7. Controlled autonomy | agents propose, the engine applies; scoped paths; humans approve schema and release; scripted approvals labelled | ARCHITECTURE §4 |
 | 8. Final summary | this document | |
@@ -68,10 +69,12 @@ and docs.
 | Orchestrator unit | graph validation, audit tamper detection, policy rules, codebase index, git snapshot and rollback, metrics maths | `tests/orchestrator/test_components.py` |
 | Engine behaviour | fan-out/join, retry, fallback, permanent errors, gate rollback with feedback, policy block (no write), rework loop and exhaustion, pause/approve/resume, rejection, safe stop/resume, circuit breaker, replan reuse, conditions | `tests/orchestrator/test_engine.py` (synthetic graphs, scripted handlers) |
 | End-to-end | all three scenarios through the real pipeline; deferred pause; release rejection leaves `main` untouched | `tests/e2e/test_scenarios.py` |
+| Multi-model evals | live-model comparison + independent HTTP contract tests | `evals/` (`python -m evals`) |
 | Drift | fixtures regenerated in CI and diffed | `ci.yml` |
 
 **Run-time validation inside the orchestrator** (applies to every run, live or replay):
-schema validation of every agent output → policy check of every proposed change → compile gate →
+schema validation of every agent output → `valid_task_plan` gate on design → policy check and
+change-control approval of every proposed change before disk apply → compile gate →
 acceptance-criteria coverage gate → the full test suite in an isolated workspace → full-diff
 security scan → release report built from verifiable facts → human release approval.
 
@@ -111,16 +114,16 @@ security scan → release report built from verifiable facts → human release a
   `test_second_project_runs_end_to_end`. No other project has been built with a live model.
 * **Policy is pattern-based:** it complements real SAST and dependency scanning (Bandit/Semgrep,
   pip-audit), it does not replace them.
-* **Shortener:** per-instance rate limiter, no migrations (Alembic), idempotency keys never
-  expire, no auth, no DNS-based private-address checks.
+* **Shortener:** per-instance rate limiter (memory-bounded with idle/LRU eviction), no migrations
+  (Alembic), idempotency keys never expire, no auth, no DNS-based private-address checks.
 * **Metrics** are per run and across local runs; there is no time-series backend.
 
 ## What I would do next
 
-1. Live-model evaluation harness: run scenarios N times with `--provider anthropic`, and track
-   first-pass rate and rework rate per stage.
-2. SAST and dependency audit as additional gates (Semgrep, pip-audit).
-3. Temporal-backed runtime; Postgres state; OpenTelemetry traces; WORM audit sink.
-4. Alembic migrations generated and reviewed as part of `schema_approval`.
-5. GitHub-native flow by default: `--open-pr` with CI status as an extra gate, and a PR review
+1. SAST and dependency audit as additional gates (Semgrep, pip-audit) and container/microVM
+   sandboxing for running agent-generated test suites.
+2. Temporal-backed runtime; Postgres state; OpenTelemetry traces; WORM audit sink.
+3. Alembic migrations generated and reviewed as part of `schema_approval`.
+4. GitHub-native flow by default: `--open-pr` with CI status as an extra gate, and a PR review
    as the release approval.
+5. Expand `evals/` to track live-model cost, latency and pass-rate trends over time.
