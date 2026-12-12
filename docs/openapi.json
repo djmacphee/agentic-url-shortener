@@ -9,6 +9,7 @@
     "/links": {
       "post": {
         "summary": "Create Link",
+        "description": "Create a short link, or replay the earlier result for a repeated Idempotency-Key.\n\nResponds 201 with the new link, or 200 with the existing link when the same\nIdempotency-Key and body were already used. Rate limited per client.\n\nArgs:\n    payload: The validated request body.\n    response: Response object, used to downgrade the status to 200 on a replay.\n    session: Database session.\n    settings: Service settings.\n    idempotency_key: Optional Idempotency-Key header (up to 128 characters).\n\nReturns:\n    The created or replayed link.\n\nRaises:\n    HTTPException: 400 for an unsafe URL or invalid expiry, 409 when the alias is taken\n        or reserved, 422 when the key was reused with a different body, and 429 when the\n        rate limit is exceeded.",
         "operationId": "create_link_links_post",
         "parameters": [
           {
@@ -96,6 +97,7 @@
     "/links/{code}": {
       "get": {
         "summary": "Get Link",
+        "description": "Return the details of one short link without counting a click.\n\nArgs:\n    code: The short code.\n    session: Database session.\n    settings: Service settings.\n\nReturns:\n    The link, with status 200.\n\nRaises:\n    HTTPException: 404 when the code is unknown.",
         "operationId": "get_link_links__code__get",
         "parameters": [
           {
@@ -145,6 +147,7 @@
     "/links/{code}/stats": {
       "get": {
         "summary": "Get Stats",
+        "description": "Return click analytics for one link, with status 200.\n\nArgs:\n    code: The short code.\n    session: Database session.\n\nReturns:\n    Total clicks, clicks per day and top referrers.\n\nRaises:\n    HTTPException: 404 when the code is unknown.",
         "operationId": "get_stats_links__code__stats_get",
         "parameters": [
           {
@@ -197,6 +200,7 @@
           "ops"
         ],
         "summary": "Healthz",
+        "description": "Report liveness: the process is up and serving requests (status 200).\n\nReturns:\n    A body of `{\"status\": \"ok\"}`.",
         "operationId": "healthz_healthz_get",
         "responses": {
           "200": {
@@ -222,6 +226,7 @@
           "ops"
         ],
         "summary": "Readyz",
+        "description": "Report readiness: the database answers a trivial query (status 200).\n\nArgs:\n    session: Database session.\n\nReturns:\n    A body of `{\"status\": \"ready\"}`.\n\nRaises:\n    HTTPException: 503 when the database query fails.",
         "operationId": "readyz_readyz_get",
         "responses": {
           "200": {
@@ -244,6 +249,7 @@
     "/{code}": {
       "get": {
         "summary": "Redirect",
+        "description": "Redirect a short code to its target URL and record the click.\n\nAnswers 302 with `Cache-Control: no-store` so every visit is counted. The Referer and\nUser-Agent headers are stored with the click.\n\nArgs:\n    code: The short code.\n    request: The incoming request, read for Referer and User-Agent.\n    session: Database session.\n\nReturns:\n    A 302 redirect to the target URL.\n\nRaises:\n    HTTPException: 404 when the code is unknown, 410 when the link has expired.",
         "operationId": "redirect__code__get",
         "parameters": [
           {
@@ -313,7 +319,8 @@
           "day",
           "clicks"
         ],
-        "title": "DailyClicks"
+        "title": "DailyClicks",
+        "description": "Click count for one calendar day.\n\nAttributes:\n    day: The calendar day.\n    clicks: Number of clicks recorded on that day."
       },
       "ErrorOut": {
         "properties": {
@@ -326,7 +333,8 @@
         "required": [
           "detail"
         ],
-        "title": "ErrorOut"
+        "title": "ErrorOut",
+        "description": "Error response body.\n\nAttributes:\n    detail: Human-readable description of what went wrong."
       },
       "HTTPValidationError": {
         "properties": {
@@ -380,7 +388,8 @@
         "required": [
           "url"
         ],
-        "title": "LinkCreate"
+        "title": "LinkCreate",
+        "description": "Request body for creating a short link.\n\nAttributes:\n    url: Absolute http(s) URL to shorten.\n    custom_alias: Optional vanity code, 3-32 characters from `[A-Za-z0-9_-]`.\n    expires_at: Optional future expiry time."
       },
       "LinkOut": {
         "properties": {
@@ -422,7 +431,8 @@
           "created_at",
           "expires_at"
         ],
-        "title": "LinkOut"
+        "title": "LinkOut",
+        "description": "Response body describing a short link.\n\nAttributes:\n    code: The short code.\n    short_url: Full short URL (base URL plus code).\n    target_url: URL the code redirects to.\n    created_at: When the link was created.\n    expires_at: When the link expires, or None."
       },
       "LinkStats": {
         "properties": {
@@ -461,7 +471,8 @@
           "clicks_by_day",
           "top_referrers"
         ],
-        "title": "LinkStats"
+        "title": "LinkStats",
+        "description": "Response body with click analytics for one link.\n\nAttributes:\n    code: The short code.\n    target_url: URL the code redirects to.\n    total_clicks: Total redirects served, from the link's counter.\n    clicks_by_day: Clicks grouped by day, oldest first.\n    top_referrers: Most frequent referrers, highest first."
       },
       "ReferrerCount": {
         "properties": {
@@ -479,7 +490,8 @@
           "referrer",
           "clicks"
         ],
-        "title": "ReferrerCount"
+        "title": "ReferrerCount",
+        "description": "Click count for one referrer.\n\nAttributes:\n    referrer: Referer header value, or \"(direct)\" when none was sent.\n    clicks: Number of clicks that came from that referrer."
       },
       "ValidationError": {
         "properties": {
