@@ -7,26 +7,37 @@ import subprocess
 from typing import TYPE_CHECKING, Any
 
 from orchestrator.codebase import build_index
+from orchestrator.deploy import LocalDeployer
 from orchestrator.policy import PolicyEngine
 from orchestrator.project import Project
 from orchestrator.runners import run_pytest
 from orchestrator.types import FileChange, PermanentError, StageResult
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
     from orchestrator.engine import Handler, StageContext
 
+    DeployerFactory = Callable[[Path], LocalDeployer]
 
-def make_builtin_handlers(policy: PolicyEngine, project: Project) -> dict[str, Handler]:
+
+def make_builtin_handlers(policy: PolicyEngine, project: Project,
+                          deployer_factory: DeployerFactory | None = None) -> dict[str, Handler]:
     """Build the stage handlers that need no AI model.
 
     Args:
         policy: Policy engine the security scan uses.
-        project: Target project whose packages are indexed.
+        project: Target project whose packages are indexed and whose deploy settings apply.
+        deployer_factory: Builds the deployer for a run from the directory that holds its
+            environments. Defaults to a `LocalDeployer`. Tests pass a fake.
 
     Returns:
         Mapping of handler name to handler: `codebase_index`, `run_tests`, `security_scan`,
-        `docs_template` and `merge`.
+        `docs_template`, `merge`, `deploy_staging` and `deploy_production`.
     """
+    make_deployer = deployer_factory or (lambda root: LocalDeployer(root, project.deploy))
+
     def codebase_index(ctx: StageContext) -> StageResult:
         """Index the project's packages in the workspace.
 
@@ -149,7 +160,48 @@ def make_builtin_handlers(policy: PolicyEngine, project: Project) -> dict[str, H
                                    "into": ctx.workspace.base_branch,
                                    "summary": f"merged into {ctx.workspace.base_branch}"})
 
+    def release(ctx: StageContext, env: str, *, canary: bool) -> StageResult:
+        """Deploy the merged revision to one environment.
+
+        Args:
+            ctx: Context of the running stage, whose upstream holds the merge commit.
+            env: Environment to deploy to.
+            canary: Whether to release in canary steps.
+
+        Returns:
+            The deployment outcome. A rollback is a normal result here, which the
+            `deployment_succeeded` gate turns into a failed stage.
+        """
+        sha = ctx.upstream["merge"]["merge_commit"]
+        deployer = make_deployer(ctx.run_dir.parent / "deployments")
+        outcome = deployer.deploy(env, ctx.workspace.root, sha, run_id=ctx.run_id, canary=canary)
+        return StageResult(output=outcome.to_dict(), rationale=outcome.to_dict()["summary"])
+
+    def deploy_staging(ctx: StageContext) -> StageResult:
+        """Deploy the merged revision to staging and smoke-test it.
+
+        Args:
+            ctx: Context of the running stage.
+
+        Returns:
+            The deployment outcome.
+        """
+        return release(ctx, "staging", canary=False)
+
+    def deploy_production(ctx: StageContext) -> StageResult:
+        """Release the merged revision to production in canary steps.
+
+        Args:
+            ctx: Context of the running stage.
+
+        Returns:
+            The deployment outcome.
+        """
+        return release(ctx, "production", canary=True)
+
     return {
+        "deploy_staging": deploy_staging,
+        "deploy_production": deploy_production,
         "codebase_index": codebase_index,
         "run_tests": run_tests,
         "security_scan": security_scan,

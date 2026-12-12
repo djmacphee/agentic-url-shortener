@@ -8,6 +8,7 @@ bug-fixed (brownfield), and hardened from a one-line vague request (ambiguous).
 ```
 requirements ∥ codebase_index → clarify? → design → schema_approval? → implement ∥ tests ∥ docs
 → verify (↺ rework) → security_scan → release_report → release_approval → merge
+→ deploy_staging? → deploy_approval? → deploy_production?   (opt-in: --deploy)
 ```
 
 **Highlights**
@@ -51,6 +52,13 @@ log):
 python -m orchestrator run greenfield
 ```
 
+Deploy what was merged (staging, then a human approval, then a production canary with automatic
+rollback). The services run as local processes under the runs folder:
+
+```bash
+python -m orchestrator run greenfield --deploy
+```
+
 Run with **real human checkpoints** (the run pauses at each gate; approve, then resume):
 
 ```bash
@@ -67,7 +75,7 @@ run_id=YOUR_RUN_ID
 python -m orchestrator status "$run_id"
 python -m orchestrator audit "$run_id" --verify
 python -m orchestrator report
-python -m uvicorn dashboard.app:app --port 8011     # http://localhost:8011
+python -m uvicorn dashboard.app:app --port 8011     # http://localhost:8011 (opens on the Shortener; runs are at /runs)
 ```
 
 Run the URL shortener itself:

@@ -130,3 +130,11 @@ def test_openapi_contract_lists_core_paths(client: TestClient) -> None:
     paths = client.get("/openapi.json").json()["paths"]
     for p in ["/links", "/links/{code}", "/links/{code}/stats", "/{code}", "/healthz", "/readyz"]:
         assert p in paths
+
+
+def test_home_page_is_served_and_calls_the_links_api(client) -> None:
+    """The home page is HTML with a URL box and a menu, and it is not part of the API schema."""
+    resp = client.get("/")
+    assert resp.status_code == 200 and resp.headers["content-type"].startswith("text/html")
+    assert 'id="url"' in resp.text and 'href="/docs"' in resp.text and "/links" in resp.text
+    assert "/" not in client.get("/openapi.json").json()["paths"]

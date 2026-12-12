@@ -924,7 +924,8 @@ class Engine:
 def _approval_summary(stage: Stage, ctx: StageContext) -> str:
     """Build the text shown to a human approving a stage.
 
-    Prefers the release report, then any proposed schema changes, then the stage description.
+    Prefers the staging result for the deploy approval, then the release report, then any proposed
+    schema changes, then the stage description.
 
     Args:
         stage: The stage awaiting approval.
@@ -933,6 +934,15 @@ def _approval_summary(stage: Stage, ctx: StageContext) -> str:
     Returns:
         The summary text.
     """
+    if stage.id == "deploy_approval" and "deploy_staging" in ctx.upstream:
+        staging = ctx.upstream["deploy_staging"]
+        lines = [f"Staging result: {staging.get('summary', '')}"]
+        lines += [f"  - {s['step']}: error rate {s.get('error_rate', 0):.0%}, "
+                  f"p95 {s.get('p95_ms', 0):g}ms" for s in staging.get("steps", [])
+                  if "error_rate" in s]
+        lines.append("Approving starts a canary release to production. A failed check rolls "
+                     "back to the previous version automatically.")
+        return "\n".join(lines)
     if "release_report" in ctx.upstream:
         return ctx.upstream["release_report"].get("markdown", "")[:6000]
     design = ctx.upstream.get("design", {})

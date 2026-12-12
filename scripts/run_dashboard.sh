@@ -6,7 +6,9 @@
 #
 # Activates the project's .venv (Windows or Linux/macOS layout), and if there are no
 # runs yet, runs the greenfield scenario once (replay mode, no API key needed) so the
-# dashboard has something to show.
+# dashboard has something to show. The dashboard also starts the URL shortener (port 8000, or
+# SHORTENER_PORT) if one is not already running, and embeds it on its Shortener page. Set
+# DASHBOARD_START_SHORTENER=0 to turn that off.
 set -euo pipefail
 
 PORT="${1:-8011}"
@@ -29,5 +31,5 @@ if [ -z "$(ls -A .runs 2>/dev/null)" ]; then
   python -m orchestrator run greenfield
 fi
 
-echo "Dashboard: http://localhost:${PORT}  (Ctrl+C to stop)"
+echo "Dashboard: http://localhost:${PORT}  (Ctrl+C to stop; starts the shortener too)"
 exec python -m uvicorn dashboard.app:app --port "${PORT}"

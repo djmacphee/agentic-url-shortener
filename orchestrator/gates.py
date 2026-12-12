@@ -116,7 +116,22 @@ def acceptance_criteria_covered(ctx: StageContext, result: StageResult | None) -
     return (not missing), (f"uncovered criteria: {missing}" if missing else "all criteria covered")
 
 
+def deployment_succeeded(_: StageContext, result: StageResult | None) -> tuple[bool, str]:
+    """Check that a deployment was promoted rather than rolled back.
+
+    Args:
+        result: The deploy stage result, if any.
+
+    Returns:
+        A pair of whether the gate passed and the outcome, with the reason on a rollback.
+    """
+    out = result.output if result else {}
+    ok = out.get("outcome") == "promoted"
+    return ok, out.get("summary", "no deployment result")
+
+
 GATES: dict[str, GateFn] = {
+    "deployment_succeeded": deployment_succeeded,
     "requirements_clear": requirements_clear,
     "has_changes": has_changes,
     "python_compiles": python_compiles,

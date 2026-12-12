@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agents.llm.provider import LLMProvider
 from agents.llm.replay import (
@@ -28,6 +28,9 @@ from orchestrator.policy import PolicyEngine
 from orchestrator.project import Project, load_project
 from orchestrator.scenarios import RECORDED_DIR, REPO_ROOT, Scenario
 from orchestrator.state import StateStore
+
+if TYPE_CHECKING:
+    from orchestrator.builtins import DeployerFactory
 
 
 def runs_root() -> Path:
@@ -130,6 +133,7 @@ def build_engine(
     gateway: HumanGateway | None = None,
     inject_faults: bool = True,
     project: Project | None = None,
+    deployer_factory: DeployerFactory | None = None,
 ) -> tuple[Engine, StateStore]:
     """Build a fully wired engine for a scenario.
 
@@ -150,6 +154,7 @@ def build_engine(
         gateway: Gateway to use instead of one made from `approval`.
         inject_faults: Apply the scenario's injected faults to the provider.
         project: Target project. Defaults to the one the scenario names.
+        deployer_factory: Builds the deployer for the deploy stages. Defaults to a local one.
 
     Returns:
         The engine and its state store.
@@ -161,7 +166,8 @@ def build_engine(
         llm = FaultInjectingProvider(llm, scenario.faults)
     project = project or load_project(scenario.project)
     policy = PolicyEngine(project.policy_config())
-    handlers = {**make_builtin_handlers(policy, project), **make_agent_handlers(llm, project)}
+    handlers = {**make_builtin_handlers(policy, project, deployer_factory),
+                **make_agent_handlers(llm, project)}
     engine = Engine(
         graph=build_sdlc_graph(project),
         handlers=handlers,

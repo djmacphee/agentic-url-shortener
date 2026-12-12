@@ -44,14 +44,16 @@ def test_ready_set_respects_dependencies_and_skips() -> None:
 
 
 def test_sdlc_graph_shape() -> None:
-    """The SDLC graph fans out from its roots, loops verify back to implement and ends at merge."""
+    """The SDLC graph fans out, loops verify back to implement and ends at the deploy stages."""
     g = build_sdlc_graph()
     groups = g.parallel_groups()
     assert set(groups[0]) == {"requirements", "codebase_index"}
     assert {"implement", "tests"} <= set(next(gr for gr in groups if "implement" in gr))
     assert g.stages["verify"].rework_target == "implement"
     assert "verify -. rework .-> implement" in g.to_mermaid()
-    assert g.order[-1] == "merge"
+    assert g.order[-1] == "deploy_production"
+    assert g.stages["deploy_staging"].deps == ("merge",)
+    assert g.stages["deploy_production"].deps == ("deploy_approval",)
 
 
 # --- audit ------------------------------------------------------------------------------------

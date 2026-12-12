@@ -5,6 +5,7 @@
     codebase_index┘     schema_approval?┘ └─ tests ─────┘   ↺ rework│
                                         └─ docs ───────────────────┴─ security_scan
                                               ─ release_report ─ release_approval ─ merge
+                                  ─ deploy_staging? ─ deploy_approval? ─ deploy_production?
 
 `?` marks a conditional stage (skipped when its condition is false). `↺` marks the non-linear rework
 loop: a failed verify sends work back to `implement` with the failing test output as feedback.
@@ -51,9 +52,30 @@ def has_schema_changes(ctx: StageContext) -> tuple[bool, str]:
                            if changes else "no schema changes")
 
 
+def deploy_requested(ctx: StageContext) -> tuple[bool, str]:
+    """Decide whether the run should deploy what it merged.
+
+    Deployment is opt-in (`--deploy`) and needs a local merge, because a pull request has not
+    reached the base branch yet and so has nothing to deploy.
+
+    Args:
+        ctx: Context supplying the run options and the merge result from upstream.
+
+    Returns:
+        A pair of whether the deploy stages should run and the reason.
+    """
+    if not ctx.options.get("deploy"):
+        return False, "deployment not requested (--deploy)"
+    mode = ctx.upstream.get("merge", {}).get("mode")
+    if mode != "local_merge":
+        return False, f"nothing to deploy: merge mode was {mode!r}"
+    return True, "deployment requested and the change is merged"
+
+
 CONDITIONS: dict[str, Callable[[StageContext], tuple[bool, str]]] = {
     "has_blocking_ambiguities": has_blocking_ambiguities,
     "has_schema_changes": has_schema_changes,
+    "deploy_requested": deploy_requested,
 }
 
 
@@ -66,7 +88,7 @@ def build_sdlc_graph(project: Project | None = None) -> Graph:
         project: Target project. Defaults to the default project.
 
     Returns:
-        The graph of stages from requirements through merge.
+        The graph of stages from requirements through merge, then the optional deployment.
     """
     project = project or load_project()
     llm_retry = RetryPolicy(max_attempts=3, backoff_base_s=0.5)
@@ -111,4 +133,15 @@ def build_sdlc_graph(project: Project | None = None) -> Graph:
         Stage("merge", "merge", deps=("release_approval",), kind="release",
               retry=RetryPolicy(max_attempts=1),
               description="Merge agent branch to base (or open a PR)"),
+        Stage("deploy_staging", "deploy_staging", deps=("merge",), kind="release",
+              condition="deploy_requested", exit_gates=("deployment_succeeded",),
+              retry=RetryPolicy(max_attempts=1), timeout_s=180,
+              description="Deploy the merged revision to staging and smoke-test it"),
+        Stage("deploy_approval", "approval", deps=("deploy_staging",), kind="human",
+              impact="high", condition="deploy_requested",
+              description="Human go/no-go for the production release"),
+        Stage("deploy_production", "deploy_production", deps=("deploy_approval",),
+              kind="release", condition="deploy_requested", exit_gates=("deployment_succeeded",),
+              retry=RetryPolicy(max_attempts=1), timeout_s=300,
+              description="Canary release to production; roll back automatically on failure"),
     ])

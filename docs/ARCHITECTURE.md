@@ -62,6 +62,9 @@ flowchart TD
     release_report["release_report<br/><small>agent</small>"]
     release_approval{{"release_approval<br/><small>human</small>"}}
     merge["merge<br/><small>release</small>"]
+    deploy_staging["deploy_staging?<br/><small>release</small>"]
+    deploy_approval{{"deploy_approval?<br/><small>human</small>"}}
+    deploy_production["deploy_production?<br/><small>release</small>"]
     requirements --> clarify --> design
     requirements --> design
     codebase_index --> design
@@ -69,6 +72,7 @@ flowchart TD
     design --> implement & tests & docs
     implement & tests --> verify
     verify & docs --> security_scan --> release_report --> release_approval --> merge
+    merge --> deploy_staging --> deploy_approval --> deploy_production
     verify -. "rework (≤2)" .-> implement
 ```
 
@@ -85,6 +89,17 @@ flowchart TD
   It is validated at build time (unknown dependencies, cycles, rework targets that are not
   upstream), saved with each run, and written to the audit log as a Mermaid diagram.
   `orch graph --run-id X` colours it by status.
+
+### 2.1 Deployment (opt-in: `--deploy`)
+
+After a local merge, `deploy_staging` runs the merged revision as a real process (`orchestrator/deploy.py`),
+probes it and promotes it. A human then approves `deploy_approval`, and `deploy_production` releases in canary
+steps (10 %, 50 %, 100 % of probe traffic by default, set per project under `deploy:`). Each step must stay
+under the error-rate and p95 limits. The new version then takes over while the old one keeps running, and a
+final soak check runs against the live version. Any failed check stops the new version and leaves the old one
+live (the rollback), and the stage fails so the run is not reported as a success. Every release is appended to
+`deployments/<env>/ledger.jsonl`. Probes are synthetic requests from the orchestrator, and `LocalDeployer` is
+the part to replace with a real router or platform API.
 
 ## 3. Control flow
 

@@ -130,7 +130,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         0 if the run succeeded or paused, 1 otherwise.
     """
     scenario = load_scenario(args.scenario)
-    options = {"open_pr": args.open_pr}
+    options = {"open_pr": args.open_pr, "deploy": args.deploy}
     engine, state = build_engine(
         scenario, provider=args.provider, fallback_provider=args.fallback_provider,
         record=args.record, approval=args.approval, approver=args.approver, options=options,
@@ -360,6 +360,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--approver", default="operator")
     r.add_argument("--target-repo", help="run against a git worktree of this repository")
     r.add_argument("--open-pr", action="store_true", help="open a GitHub PR instead of merging")
+    r.add_argument("--deploy", action="store_true",
+                   help="after the merge, deploy to staging, then to production behind an "
+                        "approval, with a canary and automatic rollback")
     r.add_argument("--run-id")
     r.set_defaults(fn=cmd_run)
 

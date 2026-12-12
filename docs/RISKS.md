@@ -19,6 +19,7 @@
 | R13 | Audit log tampered with | Low | High | Hash chain + `orch audit --verify`; production: WORM storage | `test_audit_chain_detects_tampering` |
 | R14 | Code written by an agent reads operator secrets while its tests run | Low | High | Test subprocesses get a scrubbed environment (no `*KEY*/*TOKEN*/*SECRET*`) | `runners.scrubbed_env` |
 | R15 | Stale upstream context after a requirement change | Medium | Medium | Input-hash replanning; invalidated changes rolled back and re-applied | `test_amendment_replans_only_affected_stages` |
+| R17 | A bad release reaches users after merge | Medium | High | Opt-in staging deploy, human production approval, canary steps with error-rate and p95 limits, soak check, automatic rollback to the previous live version | `test_failing_canary_*`, `test_version_that_fails_after_promotion_*` |
 | R16 | Prompt injection via repository content fed to agents | Medium | Medium | Agents cannot execute anything; every change passes policy, gates and human release approval. Not fully mitigated (see limitations) | — |
 
 ## Target-system (URL shortener) risks
