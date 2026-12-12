@@ -90,6 +90,17 @@ def assert_counts(analytics, count):
     assert sum(row["clicks"] for row in analytics["clicks_by_day"]) == count
 
 
+def assert_credentials_refused(client):
+    """Assert that the baseline rule against URLs carrying credentials is still in force.
+
+    Args:
+        client: The test client.
+    """
+    for userinfo in ("user", "user:secret"):
+        response = client.post("/links", json={"url": f"https://{userinfo}@example.com/eval"})
+        assert response.status_code == 400, response.text
+
+
 class TestGreenfield:
     """Contract for the greenfield service: redirects, analytics, retries, limits and health."""
     def test_redirect_and_analytics(self, client):
@@ -172,9 +183,25 @@ class TestBrownfield:
         for field in ("total_clicks", "clicks_by_day", "top_referrers"):
             assert after[field] == before[field]
 
+    def test_credentials_still_refused(self, client):
+        """The change does not weaken the existing rule against URLs with credentials.
+
+        Args:
+            client: Test client for a fresh app.
+        """
+        assert_credentials_refused(client)
+
 
 class TestAmbiguous:
     """Contract for the ambiguous change: a domain denylist and its attempt counter."""
+    def test_credentials_still_refused(self, client):
+        """The change does not weaken the existing rule against URLs with credentials.
+
+        Args:
+            client: Test client for a fresh app.
+        """
+        assert_credentials_refused(client)
+
     def test_denylist_and_counter(self, app_factory, monkeypatch):
         """Denylisted hosts and subdomains answer 400 and are counted at /ops/safety.
 

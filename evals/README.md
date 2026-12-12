@@ -71,8 +71,8 @@ approval before the local merge. Scenario-specific checks cover the following ou
 | Case | Evidence |
 | --- | --- |
 | Greenfield | Redirects and analytics, idempotent creation, rate limiting, and health endpoints |
-| Brownfield | Existing modules and blast radius, repaired click counts, and analytics after deactivation |
-| Ambiguous | Clarification before design, replan after amendment, codebase-index reuse, denylist boundaries, refusal counts, and existing-link behavior |
+| Brownfield | Existing modules and blast radius, repaired click counts, analytics after deactivation, and the existing refusal of URLs with credentials |
+| Ambiguous | Clarification before design, replan after amendment, codebase-index reuse, denylist boundaries, refusal counts, existing-link behavior, and the existing refusal of URLs with credentials |
 
 The benchmark supplies a fixed HTTP interface for the API checks. The ambiguous case starts with
 the original vague prompt and adds interface details during clarification and the amendment.
