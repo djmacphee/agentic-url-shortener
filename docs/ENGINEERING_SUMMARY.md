@@ -31,7 +31,7 @@ and docs.
 | API contract (OpenAPI 3) | `docs/openapi.json` (`make openapi`) |
 | Agent I/O contracts (Pydantic schemas) | `agents/schemas.py` |
 | DB schema | `shortener/models.py` |
-| Tests: shortener unit + integration, orchestrator unit, engine behaviour, e2e scenarios, dashboard, eval launcher | `tests/` (128 tests) |
+| Tests: shortener unit + integration, orchestrator unit, engine behaviour, e2e scenarios, dashboard, eval launcher | `tests/` (149 tests) |
 | Multi-model evaluation harness + independent API contract suite | `evals/` (`python -m evals`) |
 | Scenarios + replay fixtures (+ generator) | `scenarios/`, `scripts/build_fixtures.py` |
 | Read-only dashboard | `dashboard/app.py` |

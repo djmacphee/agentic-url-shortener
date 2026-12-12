@@ -139,6 +139,13 @@ the weakened Opus case and passed the other ten.
 3. Add checks for the service's other existing protections, not only the credentials rule.
 4. Repeat with more runs, and on a second project, before making claims about reliability.
 
+## Raw results
+
+The saved results of both rounds are in [`docs/eval-results/`](eval-results): `summary.md` and
+`results.json` (every check, stage status and metric) for [round 1](eval-results/round-1) and
+[round 2](eval-results/round-2). Audit logs and generated workspaces are large and are not kept.
+Round 2's `results.json` lists the three cut-off cases as run again under a new ID, with a `-try2` suffix.
+
 ## Reproducing this
 
 ```bash
