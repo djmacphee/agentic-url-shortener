@@ -26,7 +26,7 @@ from orchestrator.state import StateStore
 from orchestrator.types import RunStatus
 
 SCENARIOS = ("greenfield", "brownfield", "ambiguous")
-SOURCE_DIRS = ("agents", "evals", "orchestrator", "scenarios")
+SOURCE_DIRS = ("agents", "evals", "orchestrator", "projects", "scenarios")
 EXIT_USAGE_LIMIT = 3
 
 

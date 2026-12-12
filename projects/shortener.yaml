@@ -7,3 +7,5 @@ approval_paths: [render.yaml, shortener/config.py]
 test_instructions: >-
   Use fastapi.testclient.TestClient against
   shortener.app.create_app(Settings(database_url="sqlite://")).
+  Check that a route exists by requesting it through the client. Do not inspect app.routes, which
+  omits the paths of routes added with include_router even though they work.
