@@ -153,7 +153,7 @@ success -> SUCCEEDED, output hash stored, decisions written to the audit log wit
 | **Change scope** | `Stage.allowed_paths` + policy | `implement` may touch only the project's packages (`shortener/` by default) and `requirements.txt`, `tests` only `tests/`, `docs` only `docs/` or the README. Orchestrator, project-settings and CI files are protected, and a project file can only add rules |
 | **Fixed rules per run** | `Engine.create_run` | The project settings are saved with the run and written to the audit log. A resume uses the saved copy |
 | **Security guardrails** | `orchestrator/policy.py` | Secrets, dangerous constructs (`eval`, `shell=True`, `verify=False`… — blocking in tests too), blocked risky stdlib (`subprocess`, `socket`, `ctypes`, `pty`), dependency allowlist, path traversal |
-| **Change control** | policy `REQUIRE_APPROVAL` | Config, deploy or dependency files, test deletion and very large diffs escalate to a human |
+| **Change control** | policy `REQUIRE_APPROVAL` | Config, deploy or dependency files, test deletion, very large diffs, and rewrites that remove assertions or rejection branches from the URL validator, the middleware or the tests escalate to a human |
 | **Human checkpoints** | `clarify`, `schema_approval`, `release_approval` | Decisions are keyed by the stage's input hash: an approval does not survive a re-plan |
 | **Scrubbed execution** | `orchestrator/runners.py` | Tests run with credential-like environment variables removed |
 | **Honest automation labels** | `ScriptedGateway` | Demo approvals are recorded as `auto:demo --auto-approve`, never as a person |

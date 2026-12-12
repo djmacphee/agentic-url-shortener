@@ -22,16 +22,17 @@ recent evaluation run.
 
 | Level | Where | Tests | Speed | Needs an AI model? |
 |-------|-------|------:|-------|--------------------|
-| Unit | `tests/shortener/test_units.py`, `tests/orchestrator/test_components.py` | 51 | Seconds | No |
-| Integration (HTTP API) | `tests/shortener/test_api.py` | 16 | Seconds | No |
-| Engine behaviour | `tests/orchestrator/test_engine.py` | 21 | Seconds | No |
-| Dashboard | `tests/orchestrator/test_dashboard.py` | 5 | Seconds | No |
+| Unit | `tests/shortener/test_units.py`, `tests/orchestrator/test_components.py` | 53 | Seconds | No |
+| Integration (HTTP API) | `tests/shortener/test_api.py` | 17 | Seconds | No |
+| Engine behaviour | `tests/orchestrator/test_engine.py` | 22 | Seconds | No |
+| Dashboard | `tests/orchestrator/test_dashboard.py` | 10 | Seconds | No |
 | Project settings | `tests/orchestrator/test_project.py` | 17 | Seconds | No |
+| Deploy (staging, canary, rollback) | `tests/orchestrator/test_deploy.py` | 15 | Seconds | No |
 | Eval launcher and runner | `tests/test_eval_launch.py`, `tests/test_eval_runner.py` | 13 | Seconds | No |
 | End-to-end scenarios | `tests/e2e/test_scenarios.py` | 5 | Under a minute | No (replay mode) |
 | Evaluation | `evals/` (`python -m evals`) | 3 scenarios, about 8 checks each | Minutes | Optional (replay or live) |
 
-**Total in the automated suite: 128 tests**, all run by `make test` and by CI on every pull
+**Total in the automated suite: 152 tests** (`pytest --collect-only -q`), all run by `make test` and by CI on every pull
 request, on Python 3.15.
 
 ### What "replay mode" means
@@ -66,7 +67,7 @@ Full narratives are in [docs/SCENARIOS.md](docs/SCENARIOS.md).
 | URL safety | Normal public web addresses are accepted. Empty, non-web, private-network, internal, malformed and over-long addresses are refused. |
 | Rate limiter | The per-client allowance empties, says how long to wait, and refills over time. |
 
-### 4.2 API tests: the service as a client sees it (16 tests)
+### 4.2 API tests: the service as a client sees it (17 tests)
 
 These run the real application against an in-memory database.
 
@@ -85,7 +86,7 @@ These run the real application against an in-memory database.
 
 ## 5. Orchestrator tests
 
-### 5.1 Engine behaviour (21 tests)
+### 5.1 Engine behaviour (22 tests)
 
 These use small made-up pipelines with scripted steps, so each rule is tested on its own.
 
@@ -105,13 +106,13 @@ These use small made-up pipelines with scripted steps, so each rule is tested on
 | Skipping | A step whose condition is false is skipped without blocking the rest. |
 | Misconfiguration | The engine refuses to start if a step names a handler that does not exist. |
 
-### 5.2 Component tests (28 tests)
+### 5.2 Component tests (30 tests)
 
 | Component | What is checked |
 |-----------|-----------------|
 | Workflow graph | Cycles, unknown steps and invalid rework links are rejected; the standard delivery pipeline has the expected shape. |
 | Audit log | Every event is hash-chained; editing or deleting an entry is detected; the chain continues across restarts. |
-| Policy engine | Hard-coded secrets, dangerous calls, unknown dependencies, protected files and path tricks are blocked. Configuration changes and deleted tests need a person's approval. The reference code passes. |
+| Policy engine | Hard-coded secrets, dangerous calls, unknown dependencies, protected files and path tricks are blocked. Configuration changes, deleted tests, and rewrites that remove assertions or rejection branches from the URL validator, the middleware or the tests need a person's approval. The reference code passes. |
 | Codebase index | Finds the API routes and data models in existing code and works out which modules a change affects. |
 | Git workspace | Unsafe file paths are refused; changes are committed, can be rolled back and merged; Windows Git settings are handled. |
 | Metrics | Retries, recovery time (MTTR), success rate and latency are calculated correctly from the audit log. |
@@ -121,17 +122,23 @@ folders or weaken the built-in rules; each project's agents may touch only its o
 import only its own dependencies; and a small to-do project that is not the shortener is built,
 tested and merged, keeping its original rules when the run is paused and resumed.
 
-### 5.3 Dashboard tests (5 tests)
+### 5.3 Dashboard tests (10 tests)
 
 The read-only dashboard lists runs, shows a run's audit trail and diagram, shows repository and
 branch status, serves the architecture and documentation pages, and shows this test plan with
 the latest evaluation result. Unknown pages answer 404.
 
-### 5.4 Evaluation launcher tests (5 tests)
+### 5.4 Evaluation launcher and runner tests (13 tests)
 
 The scripts that start live evaluations pick the right model version, honour an exact model
 choice, only ask for the API keys they need, and fail clearly when a requested model does not
-exist.
+exist. The runner tests cover how cases are scheduled, scored and summarised.
+
+### 5.5 Deploy tests (15 tests)
+
+The optional `--deploy` flow runs staging, waits for a person's approval, then promotes through
+canary steps with error-rate and latency limits, and rolls back to the previous version when a
+canary or the post-promotion soak check fails.
 
 ## 6. End-to-end scenario tests (5 tests)
 
@@ -187,13 +194,13 @@ and `results.json`; the dashboard shows the latest one.
 | Only the end-to-end scenarios | `pytest -m e2e` |
 | Lint, types and documentation checks | `make lint` |
 | Evaluation in replay mode (no API key) | `python -m evals` |
-| Evaluation with a live model | `bash evals/run-model.sh sonnet` (see [evals/README.md](evals/README.md)) |
+| Evaluation with a live model (Claude CLI login, no API key) | `bash evals/compare-models.sh --cli` (see [evals/README.md](evals/README.md)) |
 
 ## 9. When we run what
 
 | Moment | What runs | Must pass to continue |
 |--------|-----------|-----------------------|
-| Every pull request and push to `main` (CI) | Lint, docstring checks, type checks, all 128 tests, fixture sync check | Yes: `scripts/protect_main.sh` makes them required for `main` |
+| Every pull request and push to `main` (CI) | Lint, docstring checks, type checks, all 152 tests, fixture sync check | Yes: `scripts/protect_main.sh` makes them required for `main` |
 | Before a release or a significant engine change | Evaluation in replay mode | Yes: all 3 scenarios must pass |
 | When comparing or upgrading AI models | Evaluation with live models, repeated (`--repeat 3`) | Reviewed by a person; compare pass rate and reliability between models |
 

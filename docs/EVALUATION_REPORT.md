@@ -134,7 +134,11 @@ the weakened Opus case and passed the other ten.
 
 ## Next steps
 
-1. Flag any rework that removes or loosens a test assertion, so a person can review it.
+1. ~~Flag any rework that removes or loosens a test assertion, so a person can review it.~~ Done
+   after this evaluation: the policy now escalates a rewrite that removes assertions or rejection
+   branches from the URL validator, the middleware or the tests
+   (`test_policy_escalates_weakened_validators_and_tests`). It is pattern based and has not been
+   re-measured with live models.
 2. Record token use and cost for each case.
 3. Add checks for the service's other existing protections, not only the credentials rule.
 4. Repeat with more runs, and on a second project, before making claims about reliability.

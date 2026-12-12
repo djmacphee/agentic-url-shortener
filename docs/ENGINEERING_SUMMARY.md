@@ -5,9 +5,11 @@
 The brief describes two things: an **agentic orchestration system** (the main deliverable) and a
 **URL shortener** (the system it builds and evolves). I treated them that way:
 
-1. **Build the target first, by hand, to a production standard.** `shortener/` is the
-   reference implementation. It defines what "good output" means, and the replay fixtures are
-   generated from it, so demos cannot drift from real, tested code.
+1. **Build the target first, to a production standard.** I built `shortener/` first, with Claude
+   Code, to a coding standard I defined ([CODING_STANDARD.md](CODING_STANDARD.md)), and treated it
+   as the reference implementation. It defines what "good output" means, and the replay fixtures
+   are generated from it, so demos cannot drift from real, tested code. See
+   [How this was built](#how-this-was-built-and-key-decisions).
 2. **Build a small, explicit orchestration engine** rather than adopting a framework
    ([ADR 0001](adr/0001-orchestration-engine.md)). Every governance mechanism is first-class
    code with tests.
@@ -21,6 +23,63 @@ Build sequence: shortener + tests → engine core (graph, state, audit) → gate
 recovery, replanning, metrics → agents and providers → scenarios and fixtures → CLI, dashboard
 and docs.
 
+## How this was built and key decisions
+
+**Tools.** Claude (Claude Code, on a Pro plan) wrote the code and documentation. I used Gemini and
+OpenAI to review the work, because a second and third opinion is a fast way to catch what one model
+misses. I asked OpenAI (ChatGPT) to write the tests that check the rework fixes, so the checks
+were not written by the model that wrote the fix. Its work was two regression tests and one API
+contract check:
+
+- rework routing: when an implementation retry still fails verification, the final retry goes to
+  the test agent, with its previous files;
+- agent prompts: the requirements, design, implementation and test agents see the current source,
+  and on rework the implementation agent also sees the tests and its previous attempt;
+- URL validation: the brownfield and ambiguous evals check that the service still rejects URLs
+  with a username, alone or with a password. This caught the Opus run that weakened the rule.
+
+It also added graph-validation assertions for invalid rework targets. The application tests inside
+each evaluation workspace were written by Sonnet and Opus.
+
+**What I did myself.** I set the coding standard and the design constraints, chose what to build
+and what not to, reviewed the output, ran the evaluations, and diagnosed what they showed (the
+weakened security rule and the wrong-test rework problem in the
+[evaluation report](EVALUATION_REPORT.md)). I own the decisions below.
+
+**Decisions**
+
+| Decision | Reason |
+|---|---|
+| Claude as the main builder, other models as reviewers | Speed, with an independent opinion on the result |
+| Evaluate with Sonnet and Opus, through the Claude CLI | An early decision; it uses a Pro plan login and needs no API key. The API-key paths (Anthropic and OpenAI, `evals/README.md`) are implemented but were not run for the reported results |
+| Python 3.15 or later | The project targets it throughout (`pyproject.toml`, CI, `Dockerfile`) |
+| No hosted deployment | A hosted demo is overkill for a private prototype and would need a new domain and about 30 minutes. The deploy flow (staging, approval, canary, rollback) is demonstrated locally with `--deploy`. `render.yaml` stays as a next step |
+| Private repository | It is a private submission, shared with the reviewers |
+
+**Considered and deliberately not built**
+
+- Approve buttons in the dashboard: no authentication layer, and approver identity stays explicit
+  in the CLI.
+- Postgres for orchestrator state: SQLite and JSONL are enough for a single operator.
+- Alembic migrations for the shortener: listed as a next step, to be reviewed through
+  `schema_approval`.
+- Authentication on the shortener: out of scope for the prototype and recorded as a risk.
+
+## Assignment sections 5, 6 and 7
+
+| Brief | Where it is answered |
+|---|---|
+| 5. Working prototype | [Start here](../README.md#start-here) in the README |
+| 5. Architecture overview | [ARCHITECTURE.md](ARCHITECTURE.md), [ADR 0001](adr/0001-orchestration-engine.md) |
+| 5. Three scenarios | [SCENARIOS.md](SCENARIOS.md) |
+| 5. Setup instructions | README "Start here" and "Quick start" |
+| 5. Testing approach, limitations, trade-offs | [Validation approach](#validation-approach), [Trade-offs](#trade-offs), [Limitations](#limitations), [test-plan.md](../test-plan.md) |
+| 6. Orchestration, architecture, decomposition | Requirement traceability below, [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 6. Output quality, validation and risk rigor | [RISKS.md](RISKS.md), [EVALUATION_REPORT.md](EVALUATION_REPORT.md), CI |
+| 6. Decisions, engineering judgement | The decisions above, the ADR, and the evaluation report's own list of what is not proven |
+| 7. Agents execute under autonomy boundaries | Agents only propose. `allowed_paths`, protected paths, the import allowlist and the policy checks apply before anything is written (`orchestrator/policy.py`) |
+| 7. Humans own oversight, approvals and final quality | Schema and release approvals, policy escalations, and a recorded approver on every decision. Demo and eval approvals are scripted and labelled `auto:`; see [Limitations](#limitations) |
+
 ## Artifacts
 
 | Artifact | Location |
@@ -31,12 +90,13 @@ and docs.
 | API contract (OpenAPI 3) | `docs/openapi.json` (`make openapi`) |
 | Agent I/O contracts (Pydantic schemas) | `agents/schemas.py` |
 | DB schema | `shortener/models.py` |
-| Tests: shortener unit + integration, orchestrator unit, engine behaviour, e2e scenarios, dashboard, eval launcher | `tests/` (149 tests) |
+| Tests: shortener unit + integration, orchestrator unit, engine behaviour, e2e scenarios, dashboard, eval launcher | `tests/` (152 tests) |
 | Multi-model evaluation harness + independent API contract suite | `evals/` (`python -m evals`) |
 | Scenarios + replay fixtures (+ generator) | `scenarios/`, `scripts/build_fixtures.py` |
 | Read-only dashboard | `dashboard/app.py` |
 | CI (lint, types, tests on 3.15, fixture drift check) | `.github/workflows/ci.yml` |
-| Deploy (optional) | `Dockerfile`, `render.yaml` |
+| Local deploy flow (opt-in `--deploy`): staging, approval, canary, rollback | `orchestrator/deploy.py` |
+| Container and hosting config (not deployed, see [decisions](#how-this-was-built-and-key-decisions)) | `Dockerfile`, `render.yaml` |
 | Architecture, scenarios, risks, ADR, LangGraph comparison | `docs/` |
 
 ## Requirement traceability
@@ -89,6 +149,8 @@ security scan → release report built from verifiable facts → human release a
 | Replay fixtures curated from the reference | captured live transcripts | Deterministic, free, and in sync with real code. Cost: replay shows orchestration, not model quality |
 | SQLite + JSONL | Postgres + event bus | Zero-infrastructure local runs |
 | Read-only dashboard | approve buttons in a web UI | No authentication layer to build; approver identity stays explicit in the CLI |
+| Local `--deploy` flow only | A hosted deployment on Render | Overkill for a private prototype; it would need a new domain and about 30 minutes. `render.yaml` is kept as a next step |
+| Policy that compares old and new text (pattern based) | Relying on prompts to protect existing checks | A prompt is a request, not a control: Opus loosened a security rule despite one. Cost: crude pattern matching that complements, not replaces, real SAST |
 
 ## Assumptions
 
@@ -113,7 +175,12 @@ security scan → release report built from verifiable facts → human release a
 * **A second target is proven in replay only:** a small to-do package runs end to end in
   `test_second_project_runs_end_to_end`. No other project has been built with a live model.
 * **Policy is pattern-based:** it complements real SAST and dependency scanning (Bandit/Semgrep,
-  pip-audit), it does not replace them.
+  pip-audit), it does not replace them. It now escalates a rewrite that removes assertions or
+  `raise` / `return False` branches from the URL validator, the middleware or the tests
+  (`test_policy_escalates_weakened_validators_and_tests`), but a determined or unusual weakening
+  can still pass it, and the human release approval remains the last line of defence.
+* **Approvals in demos and evals are scripted** (and labelled `auto:`), so those runs do not show
+  how a real reviewer behaves.
 * **Shortener:** per-instance rate limiter (memory-bounded with idle/LRU eviction), no migrations
   (Alembic), idempotency keys never expire, no auth, no DNS-based private-address checks.
 * **Metrics** are per run and across local runs; there is no time-series backend.
